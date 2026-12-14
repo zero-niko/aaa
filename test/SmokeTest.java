@@ -1,0 +1,188 @@
+package com.hznu.library;
+
+import com.hznu.library.dao.BorrowRecordDao;
+import com.hznu.library.dao.impl.BorrowRecordDaoImpl;
+import com.hznu.library.entity.Book;
+import com.hznu.library.entity.BorrowRecord;
+import com.hznu.library.entity.BorrowStatus;
+import com.hznu.library.entity.Reader;
+import com.hznu.library.entity.User;
+import com.hznu.library.exception.BizException;
+import com.hznu.library.service.BookQuery;
+import com.hznu.library.service.BookService;
+import com.hznu.library.service.BorrowService;
+import com.hznu.library.service.UserService;
+import com.hznu.library.util.DBUtil;
+import com.hznu.library.util.LikePattern;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
+
+/**
+ * 冒烟测试：不依赖界面，直接验证业务层与数据访问层的规则。
+ * 独立进程内使用临时 H2 内存库，退出后自动释放。
+ *
+ * 运行：java -cp "build;src/main/resources;lib/h2.jar" com.hznu.library.SmokeTest
+ */
+public class SmokeTest {
+
+    private static int passed;
+    private static int failed;
+    private static final BookService bookService = new BookService();
+    private static final BorrowService borrowService = new BorrowService();
+    private static final BorrowRecordDao recordDao = new BorrowRecordDaoImpl();
+
+    public static void main(String[] args) {
+        DBUtil.initTestDatabase();
+        UserService userService = new UserService();
+
+        System.out.println("=== 1. 登录与密码 ===");
+        User admin = userService.login("admin", "123456");
+        check("管理员登录成功", admin != null && "ADMIN".equals(admin.getRole()));
+        check("多态：管理员可借天数为 0", admin.getBorrowDays() == 0);
+        expectFail("密码错误被拒绝", () -> userService.login("admin", "wrong"));
+        expectFail("空用户名被拒绝", () -> userService.login("", "123456"));
+        check("库中不存明文密码", !admin.getPassword().contains("123456"));
+
+        User reader = userService.login("R001", "123456");
+        check("读者登录返回 Reader 子类", reader instanceof Reader);
+        check("读者可借天数 30", reader.getBorrowDays() == 30);
+
+        System.out.println("=== 2. 通配符转换 ===");
+        check("java* -> java%", "java%".equals(LikePattern.toLike("java*")));
+        check("*编程* -> %编程%", "%编程%".equals(LikePattern.toLike("*编程*")));
+        check("无通配符补前后 %", "%Java 编程%".equals(LikePattern.toLike("Java 编程")));
+        check("100% 被转义", "%100\\%%".equals(LikePattern.toLike("100%")));
+        check("a_b 被转义", "%a\\_b%".equals(LikePattern.toLike("a_b")));
+        check("空输入返回 null", LikePattern.toLike("  ") == null);
+
+        System.out.println("=== 3. 图书检索 ===");
+        List<Book> r1 = bookService.search(new BookQuery("java*"));
+        check("前缀查询只命中以 java 开头的书（" + r1.size() + " 条）",
+                r1.size() == 1 && r1.get(0).getTitle().startsWith("Java"));
+        List<Book> r2 = bookService.search(new BookQuery("*编程*"));
+        check("包含查询命中 1 条", r2.size() == 1);
+        List<Book> r3 = bookService.search(new BookQuery("%"));
+        check("输入 % 不会返回全库", r3.size() == 0);
+        check("count 与 list 一致", bookService.count(new BookQuery("*"))
+                == bookService.search(new BookQuery("*").setPageSize(100)).size());
+        check("大小写不敏感：JAVA* 也能命中", bookService.search(new BookQuery("JAVA*")).size() == 1);
+
+        System.out.println("=== 4. 借书 ===");
+        Book javaBook = r1.get(0);
+        int readerId = reader.getUserId();
+        int stockBefore = bookService.findById(javaBook.getBookId()).getAvailableCount();
+        BorrowRecord rec = borrowService.borrow(readerId, javaBook.getBookId());
+        check("借出后库存 -1", bookService.findById(javaBook.getBookId()).getAvailableCount() == stockBefore - 1);
+        check("记录状态为借阅中", rec.getBorrowStatus() == BorrowStatus.BORROWED);
+        check("应还日 = 借出日 + 30 天", rec.getDueDate().equals(LocalDate.now().plusDays(30)));
+        expectFail("同一本书不能重复借", () -> borrowService.borrow(readerId, javaBook.getBookId()));
+
+        System.out.println("=== 5. 借阅上限 ===");
+        User limited = userService.login("R014", "123456");   // 上限 3 册
+        int filled = borrowService.listByUser(limited.getUserId(), true).size();
+        while (filled < limited.getMaxBorrow()) {
+            Book target = firstBorrowable(limited.getUserId());
+            if (target == null) {
+                break;
+            }
+            borrowService.borrow(limited.getUserId(), target.getBookId());
+            filled++;
+        }
+        check("读者已借满 " + limited.getMaxBorrow() + " 册", filled == limited.getMaxBorrow());
+        Book extra = firstBorrowable(limited.getUserId());
+        if (extra != null) {
+            expectFail("超过上限被拒绝", () -> borrowService.borrow(limited.getUserId(), extra.getBookId()));
+        }
+
+        System.out.println("=== 6. 还书与罚金 ===");
+        int beforeReturn = bookService.findById(javaBook.getBookId()).getAvailableCount();
+        BigDecimal fine = borrowService.returnBook(rec.getRecordId());
+        check("还书后库存 +1", bookService.findById(javaBook.getBookId()).getAvailableCount() == beforeReturn + 1);
+        check("按期归还罚金为 0", fine.compareTo(BigDecimal.ZERO) == 0);
+        expectFail("重复还书被拒绝", () -> borrowService.returnBook(rec.getRecordId()));
+
+        System.out.println("=== 7. 逾期与罚金 ===");
+        BorrowRecord overdue = borrowService.borrow(readerId, javaBook.getBookId());
+        overdue.setBorrowDate(LocalDate.now().minusDays(40));
+        overdue.setDueDate(LocalDate.now().minusDays(10));
+        recordDao.update(overdue);   // 改成 10 天前应还，模拟逾期
+        BorrowRecord loaded = recordDao.findByRecordId(overdue.getRecordId());
+        check("逾期天数 = 10", loaded.overdueDays() == 10);
+        check("罚金 = 2.00", loaded.calcFine().compareTo(new BigDecimal("2.00")) == 0);
+        check("逾期扫描更新了记录", borrowService.markOverdue() >= 1);
+        check("状态已置为逾期",
+                recordDao.findByRecordId(overdue.getRecordId()).getBorrowStatus() == BorrowStatus.OVERDUE);
+        BigDecimal overdueFine = borrowService.returnBook(overdue.getRecordId());
+        check("逾期归还罚金 2.00", overdueFine.compareTo(new BigDecimal("2.00")) == 0);
+
+        Book another = firstBorrowable(readerId);
+        BorrowRecord longOverdue = borrowService.borrow(readerId, another.getBookId());
+        longOverdue.setBorrowDate(LocalDate.now().minusDays(300));
+        longOverdue.setDueDate(LocalDate.now().minusDays(200));
+        recordDao.update(longOverdue);
+        check("罚金封顶 20.00", recordDao.findByRecordId(longOverdue.getRecordId())
+                .calcFine().compareTo(new BigDecimal("20.00")) == 0);
+        borrowService.returnBook(longOverdue.getRecordId());
+
+        System.out.println("=== 8. 图书增删改 ===");
+        Book newBook = new Book("9780000000001", "测试图书", "测试作者", "测试出版社", 1,
+                new BigDecimal("10.00"), 2);
+        bookService.addBook(newBook);
+        check("新增图书成功", newBook.getBookId() > 0);
+        expectFail("ISBN 重复被拒绝", () -> bookService.addBook(
+                new Book("9780000000001", "另一本", "x", "y", 1, BigDecimal.ONE, 1)));
+
+        newBook.setTotalCount(4);
+        bookService.updateBook(newBook);
+        Book updated = bookService.findById(newBook.getBookId());
+        check("改总册数后可借数同步为 4", updated.getAvailableCount() == 4 && updated.getTotalCount() == 4);
+
+        expectFail("删除有借阅历史的图书被拒绝", () -> bookService.deleteBook(javaBook.getBookId()));
+        bookService.deleteBook(newBook.getBookId());
+        check("删除无历史图书成功", bookService.findById(newBook.getBookId()) == null);
+
+        System.out.println("=== 9. 统计 ===");
+        check("馆藏总册数 > 0", bookService.totalCopies() > 0);
+        check("借阅排行有数据", !borrowService.rank(5).isEmpty());
+        check("近 7 日数组长度为 7", borrowService.last7Days().length == 7);
+        check("今日借出 >= 0", borrowService.countToday() >= 0);
+        check("分类下拉有数据", !bookService.categories().isEmpty());
+
+        System.out.println();
+        System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
+        if (failed > 0) {
+            System.exit(1);
+        }
+    }
+
+    /** 找一本该读者没借过、且还有库存的书 */
+    private static Book firstBorrowable(int userId) {
+        List<BorrowRecord> active = borrowService.listByUser(userId, true);
+        return bookService.search(new BookQuery().setOnlyAvailable(true).setPageSize(100)).stream()
+                .filter(b -> active.stream().noneMatch(x -> x.getBookId() == b.getBookId()))
+                .findFirst().orElse(null);
+    }
+
+    private static void check(String name, boolean ok) {
+        if (ok) {
+            passed++;
+            System.out.println("  [PASS] " + name);
+        } else {
+            failed++;
+            System.out.println("  [FAIL] " + name);
+        }
+    }
+
+    private static void expectFail(String name, Runnable action) {
+        try {
+            action.run();
+            failed++;
+            System.out.println("  [FAIL] " + name + "（本应失败却成功了）");
+        } catch (BizException e) {
+            passed++;
+            System.out.println("  [PASS] " + name + " -> " + e.getMessage());
+        }
+    }
+}

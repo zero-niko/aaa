@@ -1,0 +1,663 @@
+package com.hznu.library.web;
+
+import com.hznu.library.entity.Book;
+import com.hznu.library.entity.BorrowRecord;
+import com.hznu.library.entity.Category;
+import com.hznu.library.entity.Reader;
+import com.hznu.library.entity.User;
+import com.hznu.library.exception.BizException;
+import com.hznu.library.service.BookQuery;
+import com.hznu.library.service.BookService;
+import com.hznu.library.service.BorrowService;
+import com.hznu.library.service.UserService;
+import com.hznu.library.util.DBUtil;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.math.BigDecimal;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+
+/**
+ * Web 表示层：用 JDK 自带的 HttpServer 暴露 JSON 接口并托管单页应用。
+ *
+ * 只做三件事：解析请求、调 Service、写 JSON。业务规则一行都不在这里，
+ * 与 Swing 界面共用同一套 Service，符合设计文档里"表示层可替换"的约定。
+ */
+public final class WebServer {
+
+    private final BookService bookService = new BookService();
+    private final BorrowService borrowService = new BorrowService();
+    private final UserService userService = new UserService();
+
+    /** token → 会话，进程内保存，重启后需重新登录 */
+    private final Map<String, Session> sessions = new ConcurrentHashMap<>();
+
+    private record Session(int userId, String role, String name, String readerNo, long expireAt) {
+    }
+
+    public static void main(String[] args) {
+        int port;
+        try {
+            port = args.length > 0 ? Integer.parseInt(args[0]) : 8080;
+            if (port < 1 || port > 65535) throw new NumberFormatException();
+        } catch (NumberFormatException e) {
+            System.err.println("端口必须是 1 到 65535 的整数");
+            System.exit(2);
+            return;
+        }
+        DBUtil.init();
+        try {
+            int marked = new BorrowService().markOverdue();
+            if (marked > 0) {
+                System.out.println("启动扫描：已将 " + marked + " 条记录置为逾期");
+            }
+        } catch (RuntimeException e) {
+            System.err.println("逾期扫描失败：" + e.getMessage());
+        }
+        new WebServer().start(port);
+    }
+
+    void start(int port) {
+        try {
+            HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
+            server.createContext("/api/", this::handleApi);
+            server.createContext("/", this::handleStatic);
+            server.setExecutor(Executors.newFixedThreadPool(8));
+            server.start();
+            String address = "http://localhost:" + port;
+            System.out.println("图书管理系统 Web 版已启动：" + address);
+            if (Boolean.getBoolean("library.openBrowser")) {
+                try {
+                    java.awt.Desktop.getDesktop().browse(java.net.URI.create(address));
+                } catch (IOException | RuntimeException e) {
+                    System.out.println("请手动打开 " + address);
+                }
+            }
+            System.out.println("按 Ctrl+C 停止");
+        } catch (IOException e) {
+            System.err.println("端口 " + port + " 启动失败：" + e.getMessage());
+            System.err.println("可能已被占用，换一个端口： java ... WebServer 8081");
+            System.exit(1);
+        }
+    }
+
+    /* ============================== 路由 ============================== */
+
+    private void handleApi(HttpExchange ex) throws IOException {
+        String path = ex.getRequestURI().getPath();
+        String method = ex.getRequestMethod();
+        try {
+            switch (path) {
+                case "/api/login" -> login(ex);
+                case "/api/logout" -> logout(ex);
+                case "/api/me" -> me(ex);
+                case "/api/dashboard" -> dashboard(ex);
+                case "/api/books" -> books(ex);
+                case "/api/categories" -> categories(ex);
+                case "/api/books/save" -> saveBook(ex);
+                case "/api/books/delete" -> deleteBook(ex);
+                case "/api/borrows" -> borrows(ex);
+                case "/api/borrows/reader" -> lookupReader(ex);
+                case "/api/borrows/borrow" -> doBorrow(ex);
+                case "/api/borrows/return" -> doReturn(ex);
+                case "/api/borrows/renew" -> doRenew(ex);
+                case "/api/readers" -> readers(ex);
+                case "/api/readers/save" -> saveReader(ex);
+                case "/api/readers/toggle" -> toggleReader(ex);
+                case "/api/stats" -> stats(ex);
+                default -> send(ex, 404, Json.obj("ok", false, "message", Json.str("接口不存在：" + path)));
+            }
+        } catch (BizException e) {
+            send(ex, 400, Json.obj("ok", false, "message", Json.str(e.getMessage())));
+        } catch (Exception e) {
+            e.printStackTrace();
+            send(ex, 500, Json.obj("ok", false, "message", Json.str("服务器错误：" + e.getMessage())));
+        } finally {
+            ex.close();
+        }
+    }
+
+    /* ============================== 登录与会话 ============================== */
+
+    private void login(HttpExchange ex) throws IOException {
+        if (!"POST".equals(ex.getRequestMethod())) {
+            send(ex, 405, err("请用 POST"));
+            return;
+        }
+        Map<String, Object> body = Json.parse(readBody(ex));
+        User user = userService.login(Json.getStr(body, "username", ""), Json.getStr(body, "password", ""));
+        String token = UUID.randomUUID().toString().replace("-", "");
+        String readerNo = user instanceof Reader r ? r.getReaderNo() : null;
+        sessions.put(token, new Session(user.getUserId(), user.getRole(), user.getRealName(),
+                readerNo, System.currentTimeMillis() + 30 * 60 * 1000L));
+        ex.getResponseHeaders().add("Set-Cookie",
+                "LIB_TOKEN=" + token + "; Path=/; HttpOnly; Max-Age=1800; SameSite=Lax");
+        send(ex, 200, Json.obj("ok", true, "token", Json.str(token), "user", userJson(user)));
+    }
+
+    private void logout(HttpExchange ex) throws IOException {
+        String token = token(ex);
+        if (token != null) {
+            sessions.remove(token);
+        }
+        ex.getResponseHeaders().add("Set-Cookie", "LIB_TOKEN=; Path=/; Max-Age=0");
+        send(ex, 200, Json.obj("ok", true));
+    }
+
+    private void me(HttpExchange ex) throws IOException {
+        Session s = session(ex);
+        if (s == null) {
+            send(ex, 401, err("未登录"));
+            return;
+        }
+        send(ex, 200, Json.obj("ok", true, "user", Json.obj(
+                "userId", s.userId(),
+                "name", Json.str(s.name()),
+                "role", Json.str(s.role()),
+                "roleLabel", Json.str("ADMIN".equals(s.role()) ? "管理员" : "读者"),
+                "readerNo", Json.str(s.readerNo()))));
+    }
+
+    private Session session(HttpExchange ex) {
+        String token = token(ex);
+        if (token == null) {
+            return null;
+        }
+        Session s = sessions.get(token);
+        if (s == null) {
+            return null;
+        }
+        if (s.expireAt() < System.currentTimeMillis()) {
+            sessions.remove(token);
+            return null;
+        }
+        return s;
+    }
+
+    private Session requireLogin(HttpExchange ex) throws IOException {
+        Session s = session(ex);
+        if (s == null) {
+            send(ex, 401, err("登录已过期，请重新登录"));
+        }
+        return s;
+    }
+
+    private Session requireAdmin(HttpExchange ex) throws IOException {
+        Session s = requireLogin(ex);
+        if (s != null && !"ADMIN".equals(s.role())) {
+            send(ex, 403, err("需要管理员权限"));
+            return null;
+        }
+        return s;
+    }
+
+    private static String token(HttpExchange ex) {
+        return cookie(ex, "LIB_TOKEN");
+    }
+
+    private static String cookie(HttpExchange ex, String name) {
+        List<String> headers = ex.getRequestHeaders().get("Cookie");
+        if (headers == null) {
+            return null;
+        }
+        for (String h : headers) {
+            for (String part : h.split(";")) {
+                String p = part.trim();
+                if (p.startsWith(name + "=")) {
+                    return p.substring(name.length() + 1);
+                }
+            }
+        }
+        return null;
+    }
+
+    /* ============================== 工作台与统计 ============================== */
+
+    private void dashboard(HttpExchange ex) throws IOException {
+        if (requireLogin(ex) == null) {
+            return;
+        }
+        List<BorrowRecord> active = borrowService.listActive();
+        List<BorrowRecord> overdue = borrowService.listOverdue();
+        List<String> recent = new ArrayList<>();
+        for (int i = 0; i < Math.min(6, active.size()); i++) {
+            recent.add(recordJson(active.get(i)));
+        }
+        List<String> overdueJson = new ArrayList<>();
+        for (int i = 0; i < Math.min(5, overdue.size()); i++) {
+            overdueJson.add(recordJson(overdue.get(i)));
+        }
+        int[] week = borrowService.last7Days();
+        StringBuilder w = new StringBuilder("[");
+        for (int i = 0; i < week.length; i++) {
+            w.append(i > 0 ? "," : "").append(week[i]);
+        }
+        w.append(']');
+        send(ex, 200, Json.obj(
+                "ok", true,
+                "totalCopies", bookService.totalCopies(),
+                "activeCount", active.size(),
+                "todayCount", borrowService.countToday(),
+                "overdueCount", overdue.size(),
+                "recent", "[" + String.join(",", recent) + "]",
+                "overdue", "[" + String.join(",", overdueJson) + "]",
+                "week", w.toString()));
+    }
+
+    private void stats(HttpExchange ex) throws IOException {
+        if (requireAdmin(ex) == null) {
+            return;
+        }
+        List<String> rank = new ArrayList<>();
+        for (Map<String, Object> m : borrowService.rank(10)) {
+            rank.add(Json.obj("title", Json.str(String.valueOf(m.get("title"))),
+                    "count", Json.num(m.get("cnt"))));
+        }
+        List<String> cats = new ArrayList<>();
+        for (Map<String, Object> m : bookService.categoryStatistics()) {
+            cats.add(Json.obj("name", Json.str(String.valueOf(m.get("name"))),
+                    "count", Json.num(m.get("cnt"))));
+        }
+        List<String> overdue = new ArrayList<>();
+        for (BorrowRecord r : borrowService.listOverdue()) {
+            overdue.add(recordJson(r));
+        }
+        send(ex, 200, Json.obj("ok", true,
+                "rank", "[" + String.join(",", rank) + "]",
+                "categories", "[" + String.join(",", cats) + "]",
+                "overdue", "[" + String.join(",", overdue) + "]"));
+    }
+
+    /* ============================== 图书 ============================== */
+
+    private void books(HttpExchange ex) throws IOException {
+        if (requireLogin(ex) == null) {
+            return;
+        }
+        Map<String, String> qs = query(ex);
+        BookQuery q = new BookQuery(qs.getOrDefault("keyword", ""));
+        String cid = qs.get("categoryId");
+        if (cid != null && !cid.isBlank() && !"0".equals(cid)) {
+            q.setCategoryId(Integer.parseInt(cid));
+        }
+        q.setOnlyAvailable("1".equals(qs.get("onlyAvailable")));
+        q.setPage(parseInt(qs.get("page"), 1));
+        q.setPageSize(parseInt(qs.get("size"), 8));
+        String sort = qs.get("sort");
+        if (sort != null && !sort.isBlank()) {
+            q.setSortField(sort);
+            q.setAscending("asc".equalsIgnoreCase(qs.getOrDefault("order", "asc")));
+        }
+        List<Book> list = bookService.search(q);
+        List<String> items = new ArrayList<>();
+        for (Book b : list) {
+            items.add(bookJson(b));
+        }
+        send(ex, 200, Json.obj("ok", true,
+                "total", bookService.count(q),
+                "page", q.getPage(),
+                "size", q.getPageSize(),
+                "items", "[" + String.join(",", items) + "]"));
+    }
+
+    private void categories(HttpExchange ex) throws IOException {
+        if (requireLogin(ex) == null) {
+            return;
+        }
+        List<String> items = new ArrayList<>();
+        for (Category c : bookService.categories()) {
+            items.add(Json.obj("id", c.getCategoryId(), "name", Json.str(c.getName())));
+        }
+        send(ex, 200, Json.obj("ok", true, "items", "[" + String.join(",", items) + "]"));
+    }
+
+    private void saveBook(HttpExchange ex) throws IOException {
+        if (requireAdmin(ex) == null) {
+            return;
+        }
+        Map<String, Object> m = Json.parse(readBody(ex));
+        Book b = new Book();
+        b.setBookId(Json.getInt(m, "bookId", 0));
+        b.setIsbn(Json.getStr(m, "isbn", "").trim());
+        b.setTitle(Json.getStr(m, "title", "").trim());
+        b.setAuthor(Json.getStr(m, "author", "").trim());
+        b.setPublisher(Json.getStr(m, "publisher", "").trim());
+        int cid = Json.getInt(m, "categoryId", 0);
+        b.setCategoryId(cid > 0 ? cid : null);
+        String price = Json.getStr(m, "price", "0");
+        b.setPrice(new BigDecimal(price.isEmpty() ? "0" : price));
+        b.setTotalCount(Json.getInt(m, "totalCount", 1));
+        String date = Json.getStr(m, "publishDate", "");
+        if (!date.isBlank()) {
+            b.setPublishDate(date);
+        }
+        if (b.getBookId() > 0) {
+            bookService.updateBook(b);
+        } else {
+            bookService.addBook(b);
+        }
+        send(ex, 200, Json.obj("ok", true));
+    }
+
+    private void deleteBook(HttpExchange ex) throws IOException {
+        if (requireAdmin(ex) == null) {
+            return;
+        }
+        Map<String, Object> m = Json.parse(readBody(ex));
+        bookService.deleteBook(Json.getInt(m, "bookId", 0));
+        send(ex, 200, Json.obj("ok", true));
+    }
+
+    /* ============================== 借阅 ============================== */
+
+    private void borrows(HttpExchange ex) throws IOException {
+        Session s = requireLogin(ex);
+        if (s == null) {
+            return;
+        }
+        String scope = query(ex).getOrDefault("scope", "active");
+        List<BorrowRecord> list;
+        if ("mine".equals(scope)) {
+            list = borrowService.listByUser(s.userId(), false);
+        } else if ("overdue".equals(scope)) {
+            list = borrowService.listOverdue();
+        } else {
+            list = borrowService.listActive();
+        }
+        List<String> items = new ArrayList<>();
+        for (BorrowRecord r : list) {
+            items.add(recordJson(r));
+        }
+        send(ex, 200, Json.obj("ok", true, "items", "[" + String.join(",", items) + "]"));
+    }
+
+    private void lookupReader(HttpExchange ex) throws IOException {
+        if (requireAdmin(ex) == null) {
+            return;
+        }
+        String q = query(ex).getOrDefault("q", "");
+        User u = borrowService.findReader(q);
+        if (u == null) {
+            send(ex, 404, err("未找到读者：" + q));
+            return;
+        }
+        send(ex, 200, Json.obj("ok", true,
+                "user", Json.obj("userId", u.getUserId(), "name", Json.str(u.getRealName()),
+                        "readerNo", Json.str(u instanceof Reader r ? r.getReaderNo() : ""),
+                        "quota", borrowService.remainingQuota(u))));
+    }
+
+    private void doBorrow(HttpExchange ex) throws IOException {
+        if (requireAdmin(ex) == null) {
+            return;
+        }
+        Map<String, Object> m = Json.parse(readBody(ex));
+        String reader = Json.getStr(m, "reader", "");
+        String code = Json.getStr(m, "book", "");
+        User u = borrowService.findReader(reader);
+        if (u == null) {
+            send(ex, 400, err("未找到读者：" + reader));
+            return;
+        }
+        Book book = findBook(code);
+        if (book == null) {
+            send(ex, 400, err("未找到图书：" + code));
+            return;
+        }
+        BorrowRecord r = borrowService.borrow(u.getUserId(), book.getBookId());
+        send(ex, 200, Json.obj("ok", true, "record", recordJson(r)));
+    }
+
+    private void doReturn(HttpExchange ex) throws IOException {
+        if (requireAdmin(ex) == null) {
+            return;
+        }
+        Map<String, Object> m = Json.parse(readBody(ex));
+        BigDecimal fine = borrowService.returnBook(Json.getInt(m, "recordId", 0));
+        send(ex, 200, Json.obj("ok", true, "fine", Json.num(fine)));
+    }
+
+    private void doRenew(HttpExchange ex) throws IOException {
+        if (requireAdmin(ex) == null) {
+            return;
+        }
+        Map<String, Object> m = Json.parse(readBody(ex));
+        LocalDate due = borrowService.renew(Json.getInt(m, "recordId", 0));
+        send(ex, 200, Json.obj("ok", true, "dueDate", Json.date(due)));
+    }
+
+    private Book findBook(String code) {
+        if (code == null || code.isBlank()) {
+            return null;
+        }
+        try {
+            return bookService.findById(Integer.parseInt(code.trim()));
+        } catch (NumberFormatException ignored) {
+            // 不是编号，按 ISBN 查
+        }
+        List<Book> hits = bookService.search(new BookQuery(code.trim()).setPage(1).setPageSize(1));
+        return hits.isEmpty() ? null : hits.get(0);
+    }
+
+    /* ============================== 读者 ============================== */
+
+    private void readers(HttpExchange ex) throws IOException {
+        if (requireAdmin(ex) == null) {
+            return;
+        }
+        Map<String, String> qs = query(ex);
+        String status = qs.get("status");
+        Integer st = status == null || status.isBlank() ? null : Integer.parseInt(status);
+        String role = qs.get("role");
+        List<User> users = userService.search(qs.getOrDefault("keyword", ""),
+                role == null || role.isBlank() ? null : role, st);
+        List<String> items = new ArrayList<>();
+        for (User u : users) {
+            items.add(Json.obj(
+                    "userId", u.getUserId(),
+                    "username", Json.str(u.getUsername()),
+                    "name", Json.str(u.getRealName()),
+                    "role", Json.str(u.getRole()),
+                    "roleLabel", Json.str(u.roleLabel()),
+                    "readerNo", Json.str(u instanceof Reader r ? r.getReaderNo() : ""),
+                    "phone", Json.str(u.getPhone()),
+                    "maxBorrow", u.getMaxBorrow(),
+                    "status", u.getStatus()));
+        }
+        send(ex, 200, Json.obj("ok", true, "items", "[" + String.join(",", items) + "]"));
+    }
+
+    private void saveReader(HttpExchange ex) throws IOException {
+        if (requireAdmin(ex) == null) {
+            return;
+        }
+        Map<String, Object> m = Json.parse(readBody(ex));
+        int userId = Json.getInt(m, "userId", 0);
+        if (userId > 0) {
+            User u = userService.findById(userId);
+            if (u == null) {
+                send(ex, 400, err("读者不存在"));
+                return;
+            }
+            u.setRealName(Json.getStr(m, "name", u.getRealName()));
+            u.setPhone(Json.getStr(m, "phone", u.getPhone()));
+            u.setMaxBorrow(Json.getInt(m, "maxBorrow", u.getMaxBorrow()));
+            userService.updateProfile(u);
+        } else {
+            Reader r = new Reader();
+            r.setUsername(Json.getStr(m, "username", "").trim());
+            r.setRealName(Json.getStr(m, "name", "").trim());
+            r.setReaderNo(Json.getStr(m, "readerNo", "").trim());
+            r.setPhone(Json.getStr(m, "phone", ""));
+            r.setMaxBorrow(Json.getInt(m, "maxBorrow", 5));
+            r.setBorrowDays(30);
+            r.setStatus(1);
+            userService.register(r, Json.getStr(m, "password", "123456"));
+        }
+        send(ex, 200, Json.obj("ok", true));
+    }
+
+    private void toggleReader(HttpExchange ex) throws IOException {
+        if (requireAdmin(ex) == null) {
+            return;
+        }
+        Map<String, Object> m = Json.parse(readBody(ex));
+        userService.toggleStatus(Json.getInt(m, "userId", 0), Json.getBool(m, "enabled"));
+        send(ex, 200, Json.obj("ok", true));
+    }
+
+    /* ============================== 序列化 ============================== */
+
+    private static String userJson(User u) {
+        String readerNo = u instanceof Reader r ? r.getReaderNo() : null;
+        return Json.obj(
+                "userId", u.getUserId(),
+                "username", Json.str(u.getUsername()),
+                "name", Json.str(u.getRealName()),
+                "role", Json.str(u.getRole()),
+                "roleLabel", Json.str(u.roleLabel()),
+                "readerNo", Json.str(readerNo),
+                "maxBorrow", u.getMaxBorrow(),
+                "borrowDays", u.getBorrowDays());
+    }
+
+    private static String bookJson(Book b) {
+        return Json.obj(
+                "bookId", b.getBookId(),
+                "isbn", Json.str(b.getIsbn()),
+                "title", Json.str(b.getTitle()),
+                "author", Json.str(b.getAuthor()),
+                "publisher", Json.str(b.getPublisher()),
+                "categoryId", b.getCategoryId() == null ? "null" : b.getCategoryId().toString(),
+                "categoryName", Json.str(b.getCategoryName()),
+                "price", Json.num(b.getPrice()),
+                "totalCount", b.getTotalCount(),
+                "availableCount", b.getAvailableCount(),
+                "publishDate", Json.str(b.getPublishDate()),
+                "available", b.isAvailable());
+    }
+
+    private static String recordJson(BorrowRecord r) {
+        return Json.obj(
+                "recordId", r.getRecordId(),
+                "userId", r.getUserId(),
+                "readerName", Json.str(r.getReaderName()),
+                "readerNo", Json.str(r.getReaderNo()),
+                "bookId", r.getBookId(),
+                "bookTitle", Json.str(r.getBookTitle()),
+                "borrowDate", Json.date(r.getBorrowDate()),
+                "dueDate", Json.date(r.getDueDate()),
+                "returnDate", Json.date(r.getReturnDate()),
+                "status", r.getStatus(),
+                "statusLabel", Json.str(r.getBorrowStatus() == null ? "" : r.getBorrowStatus().getLabel()),
+                "overdueDays", r.isOverdue() ? r.overdueDays() : 0,
+                "fine", Json.num(r.getFine()));
+    }
+
+    /* ============================== 静态资源 ============================== */
+
+    private void handleStatic(HttpExchange ex) throws IOException {
+        String path = ex.getRequestURI().getPath();
+        if (path.contains("..")) {
+            send(ex, 403, err("非法路径"));
+            return;
+        }
+        if ("/".equals(path)) {
+            path = "/index.html";
+        }
+        String resource = "/web" + path;
+        try (InputStream in = WebServer.class.getResourceAsStream(resource)) {
+            if (in == null) {
+                byte[] notFound = "404 Not Found".getBytes(StandardCharsets.UTF_8);
+                ex.getResponseHeaders().add("Content-Type", "text/plain; charset=utf-8");
+                ex.sendResponseHeaders(404, notFound.length);
+                try (OutputStream out = ex.getResponseBody()) {
+                    out.write(notFound);
+                }
+                return;
+            }
+            byte[] data = in.readAllBytes();
+            ex.getResponseHeaders().add("Content-Type", contentType(path) + "; charset=utf-8");
+            ex.sendResponseHeaders(200, data.length);
+            try (OutputStream out = ex.getResponseBody()) {
+                out.write(data);
+            }
+        }
+    }
+
+    private static String contentType(String path) {
+        if (path.endsWith(".css")) {
+            return "text/css";
+        }
+        if (path.endsWith(".js")) {
+            return "application/javascript";
+        }
+        if (path.endsWith(".svg")) {
+            return "image/svg+xml";
+        }
+        if (path.endsWith(".png")) {
+            return "image/png";
+        }
+        return "text/html";
+    }
+
+    /* ============================== 请求工具 ============================== */
+
+    private static String readBody(HttpExchange ex) throws IOException {
+        try (InputStream in = ex.getRequestBody()) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static Map<String, String> query(HttpExchange ex) {
+        Map<String, String> map = new ConcurrentHashMap<>();
+        String raw = ex.getRequestURI().getRawQuery();
+        if (raw == null || raw.isEmpty()) {
+            return map;
+        }
+        for (String pair : raw.split("&")) {
+            int i = pair.indexOf('=');
+            if (i < 0) {
+                continue;
+            }
+            String k = URLDecoder.decode(pair.substring(0, i), StandardCharsets.UTF_8);
+            String v = URLDecoder.decode(pair.substring(i + 1), StandardCharsets.UTF_8);
+            map.put(k, v);
+        }
+        return map;
+    }
+
+    private static int parseInt(String s, int def) {
+        try {
+            return s == null ? def : Integer.parseInt(s);
+        } catch (NumberFormatException e) {
+            return def;
+        }
+    }
+
+    private static String err(String message) {
+        return Json.obj("ok", false, "message", Json.str(message));
+    }
+
+    private static void send(HttpExchange ex, int status, String body) throws IOException {
+        byte[] data = body.getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().add("Content-Type", "application/json; charset=utf-8");
+        ex.getResponseHeaders().add("Cache-Control", "no-store");
+        ex.sendResponseHeaders(status, data.length);
+        try (OutputStream out = ex.getResponseBody()) {
+            out.write(data);
+        }
+    }
+}

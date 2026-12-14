@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>图书管理系统</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+
+<!-- 登录 -->
+<section id="login" class="login">
+  <div class="login-brand">
+    <div class="brand-mark">图</div>
+    <h1>图书管理系统</h1>
+    <p class="brand-en">LIBRARY MANAGEMENT SYSTEM</p>
+    <p class="brand-desc">馆藏 · 借阅 · 读者 · 统计，一处管理</p>
+  </div>
+  <div class="login-panel">
+    <form id="loginForm" class="login-form" autocomplete="on">
+      <h2>账号登录</h2>
+      <p class="muted">请使用管理员或读者账号进入系统</p>
+      <label for="username">用户名 / 读者卡号</label>
+      <input id="username" name="username" type="text" placeholder="例如 admin 或 R001" required>
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" placeholder="请输入密码" required>
+      <button class="btn primary block" type="submit">登 录</button>
+      <p id="loginError" class="login-error"></p>
+      <p class="login-tip">默认：admin / 123456（管理员）· R001 / 123456（读者）</p>
+    </form>
+  </div>
+</section>
+
+<!-- 主界面 -->
+<div id="app" class="app hidden">
+  <aside class="sidebar">
+    <div class="side-brand"><span class="brand-mark small">图</span><span>图书管理</span></div>
+    <nav class="nav">
+      <button class="nav-item" data-page="dashboard">
+        <svg viewBox="0 0 16 16"><rect x="1" y="1" width="6" height="6" rx="1"/><rect x="9" y="1" width="6" height="6" rx="1"/><rect x="1" y="9" width="6" height="6" rx="1"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
+        工作台
+      </button>
+      <button class="nav-item" data-page="books">
+        <svg viewBox="0 0 16 16"><rect x="2" y="1" width="9" height="14" rx="1"/><line x1="6" y1="1" x2="6" y2="15"/><rect x="11" y="4" width="3.5" height="9" rx="1"/></svg>
+        图书管理
+      </button>
+      <button class="nav-item" data-page="borrow">
+        <svg viewBox="0 0 16 16"><path d="M1 5h13M11 2l3 3-3 3M15 11H2M5 8l-3 3 3 3"/></svg>
+        借阅办理
+      </button>
+      <button class="nav-item" data-page="readers">
+        <svg viewBox="0 0 16 16"><circle cx="8" cy="4.5" r="3"/><path d="M2 14c0-3.3 2.7-5 6-5s6 1.7 6 5"/></svg>
+        读者管理
+      </button>
+      <button class="nav-item" data-page="stats">
+        <svg viewBox="0 0 16 16"><rect x="1" y="9" width="3" height="6" rx="1"/><rect x="6.5" y="4" width="3" height="11" rx="1"/><rect x="12" y="7" width="3" height="8" rx="1"/></svg>
+        统计报表
+      </button>
+    </nav>
+    <div class="side-foot">
+      <span id="sideUser">—</span>
+      <button id="logout" class="link">退出</button>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <h1 id="pageTitle">工作台</h1>
+        <p id="pageSub" class="muted">馆藏与借阅概览</p>
+      </div>
+      <div class="user-chip">
+        <span id="userName">—</span>
+        <span id="userRole" class="badge"></span>
+      </div>
+    </header>
+    <main id="content" class="content"></main>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+<div id="modal" class="modal hidden"><div class="modal-box" id="modalBox"></div></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,670 @@
+/* 图书管理系统 · Web 前端
+   单页应用：登录、工作台、图书、借阅、读者、统计。
+   所有数据来自 /api/*，前端不做业务判断，只负责渲染与交互。 */
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+
+const state = {
+  user: null,
+  page: '',
+  categories: [],
+  bookQuery: { keyword: '', categoryId: 0, onlyAvailable: false, page: 1, size: 8 },
+  bookTotal: 0,
+  readerQuery: { keyword: '', role: '', status: '' },
+  readerRows: [],
+};
+
+const isAdmin = () => state.user && state.user.role === 'ADMIN';
+
+const PAGES = {
+  dashboard: { title: '工作台', sub: '馆藏与借阅概览', admin: true },
+  books: { title: '图书管理', sub: '检索、维护馆藏信息', admin: false },
+  borrow: { title: '借阅办理', sub: '借出、归还与续借', admin: false },
+  readers: { title: '读者管理', sub: '读者账号与借阅权限', admin: true },
+  stats: { title: '统计报表', sub: '借阅排行、分类与逾期', admin: true },
+};
+
+/* ------------------------------ 基础工具 ------------------------------ */
+
+function esc(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
+
+function toast(message, type = '') {
+  const el = $('#toast');
+  el.textContent = message;
+  el.className = 'toast show ' + type;
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.className = 'toast ' + type; }, 2400);
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  });
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* 非 JSON 响应 */ }
+  if (res.status === 401) {
+    showLogin();
+    throw new Error(data.message || '请先登录');
+  }
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.message || `请求失败（${res.status}）`);
+  }
+  return data;
+}
+
+async function post(path, body) {
+  return api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+}
+
+/* ------------------------------ 登录 ------------------------------ */
+
+function showLogin() {
+  state.user = null;
+  $('#app').classList.add('hidden');
+  $('#login').classList.remove('hidden');
+  $('#loginError').textContent = '';
+  $('#password').value = '';
+  setTimeout(() => $('#username').focus(), 60);
+}
+
+function showApp(user) {
+  state.user = user;
+  $('#login').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  $('#userName').textContent = user.name;
+  $('#userRole').textContent = user.roleLabel;
+  $('#sideUser').textContent = user.name;
+  $$('.nav-item').forEach(b => {
+    const cfg = PAGES[b.dataset.page];
+    b.classList.toggle('hidden', cfg.admin && !isAdmin());
+  });
+  const start = isAdmin() ? 'dashboard' : 'books';
+  go(start);
+}
+
+$('#loginForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const btn = e.target.querySelector('button');
+  btn.disabled = true;
+  try {
+    const data = await post('/api/login', {
+      username: $('#username').value.trim(),
+      password: $('#password').value,
+    });
+    showApp(data.user);
+  } catch (err) {
+    $('#loginError').textContent = err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('#logout').addEventListener('click', async () => {
+  try { await post('/api/logout'); } catch (e) { /* 忽略 */ }
+  showLogin();
+});
+
+/* ------------------------------ 导航 ------------------------------ */
+
+$$('.nav-item').forEach(btn => {
+  btn.addEventListener('click', () => go(btn.dataset.page));
+});
+
+function go(page) {
+  const cfg = PAGES[page];
+  if (!cfg || (cfg.admin && !isAdmin())) return;
+  state.page = page;
+  $('#pageTitle').textContent = cfg.title;
+  $('#pageSub').textContent = isAdmin() ? cfg.sub : '读者视图';
+  $$('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.page === page));
+  const content = $('#content');
+  content.innerHTML = '<div class="card"><div class="empty">加载中…</div></div>';
+  const loaders = {
+    dashboard: loadDashboard,
+    books: loadBooks,
+    borrow: loadBorrow,
+    readers: loadReaders,
+    stats: loadStats,
+  };
+  loaders[page]().catch(err => {
+    content.innerHTML = `<div class="card"><div class="empty">${esc(err.message)}</div></div>`;
+  });
+}
+
+/* ------------------------------ 工作台 ------------------------------ */
+
+async function loadDashboard() {
+  const d = await api('/api/dashboard');
+  const week = d.week || [];
+  const max = Math.max(1, ...week);
+  const names = ['日', '一', '二', '三', '四', '五', '六'];
+  const today = new Date().getDay();
+  const cols = week.map((v, i) => {
+    const h = Math.round(v / max * 150) + 6;
+    const hot = i === week.length - 1;
+    const weekday = names[(today - (week.length - 1 - i) + 70) % 7];
+    return `<div class="week-col">
+      <div class="week-val">${v}</div>
+      <div class="week-bar${hot ? ' hot' : ''}" style="height:${h}px"></div>
+      <div class="week-day">周${weekday}</div>
+    </div>`;
+  }).join('');
+
+  const rows = (d.recent || []).map(r => `
+    <tr>
+      <td>${esc(r.readerName)}</td>
+      <td class="title-cell">${esc(r.bookTitle)}</td>
+      <td class="num">${esc(r.dueDate)}</td>
+      <td>${statusTag(r)}</td>
+    </tr>`).join('') || '<tr><td colspan="4"><div class="empty">暂无在借记录</div></td></tr>';
+
+  const overdueRows = (d.overdue || []).map(r => `
+    <tr>
+      <td>${esc(r.readerName)} <span class="muted">${esc(r.readerNo || '')}</span></td>
+      <td class="title-cell">${esc(r.bookTitle)}</td>
+      <td class="num">${esc(r.dueDate)}</td>
+      <td><span class="tag danger">${r.overdueDays} 天</span></td>
+      <td class="num">${(Number(r.overdueDays) * 0.2 > 20 ? 20 : Number(r.overdueDays) * 0.2).toFixed(2)}</td>
+    </tr>`).join('') || '<tr><td colspan="5"><div class="empty">没有逾期记录，保持得不错</div></td></tr>';
+
+  $('#content').innerHTML = `
+    <div class="kpis">
+      ${kpi('馆藏总册数', d.totalCopies, 'blue', '所有图书的复本合计')}
+      ${kpi('当前借出', d.activeCount, 'teal', '未归还的记录数')}
+      ${kpi('今日借出', d.todayCount, '', '按借出日期统计')}
+      ${kpi('逾期未还', d.overdueCount, 'danger', '已超过应还日期')}
+    </div>
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-head"><h3>最近借阅</h3><button class="link" onclick="go('borrow')">全部记录</button></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>读者</th><th>图书</th><th>应还日期</th><th>状态</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h3>近 7 日借阅量</h3><span class="muted">单位：册</span></div>
+        <div class="card-body"><div class="week-chart">${cols}</div></div>
+      </section>
+    </div>
+    <section class="card">
+      <div class="card-head"><h3>逾期提醒</h3><span class="muted">逾期按每日 0.2 元计，封顶 20 元</span></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>读者</th><th>图书</th><th>应还日期</th><th>逾期</th><th>应缴罚金</th></tr></thead>
+          <tbody>${overdueRows}</tbody>
+        </table>
+      </div>
+    </section>`;
+}
+
+function kpi(label, value, color, foot) {
+  return `<div class="card kpi">
+    <div class="kpi-label">${label}</div>
+    <div class="kpi-value ${color}">${value}</div>
+    <div class="kpi-foot">${foot}</div>
+  </div>`;
+}
+
+function statusTag(r) {
+  if (r.status === 2) return `<span class="tag danger">逾期 ${r.overdueDays} 天</span>`;
+  if (r.status === 1) return '<span class="tag">已归还</span>';
+  return '<span class="tag ok">借阅中</span>';
+}
+
+/* ------------------------------ 图书 ------------------------------ */
+
+async function ensureCategories() {
+  if (state.categories.length) return;
+  const d = await api('/api/categories');
+  state.categories = d.items || [];
+}
+
+async function loadBooks() {
+  await ensureCategories();
+  const q = state.bookQuery;
+  const params = new URLSearchParams({
+    keyword: q.keyword, page: q.page, size: q.size,
+  });
+  if (q.categoryId) params.set('categoryId', q.categoryId);
+  if (q.onlyAvailable) params.set('onlyAvailable', '1');
+  const d = await api('/api/books?' + params);
+  state.bookTotal = d.total;
+  renderBooks(d.items || [], d.total, q.page, q.size);
+}
+
+function renderBooks(items, total, page, size) {
+  const catOptions = ['<option value="0">全部分类</option>']
+    .concat(state.categories.map(c => `<option value="${c.id}"${state.bookQuery.categoryId === c.id ? ' selected' : ''}>${esc(c.name)}</option>`))
+    .join('');
+
+  const rows = items.map(b => `
+    <tr>
+      <td class="num">${b.bookId}</td>
+      <td class="num">${esc(b.isbn)}</td>
+      <td class="title-cell">${esc(b.title)}</td>
+      <td>${esc(b.author)}</td>
+      <td>${esc(b.categoryName || '—')}</td>
+      <td class="num">${b.availableCount} / ${b.totalCount}</td>
+      <td>${b.available ? '<span class="tag ok">在架</span>' : '<span class="tag">已借完</span>'}</td>
+      <td>${isAdmin() ? `<button class="btn sm" data-edit="${b.bookId}">编辑</button>
+        <button class="btn sm ghost-danger" data-del="${b.bookId}" data-title="${esc(b.title)}">删除</button>` : ''}</td>
+    </tr>`).join('') || `<tr><td colspan="8"><div class="empty">没有匹配的图书，试试 <b>java*</b> 写法</div></td></tr>`;
+
+  $('#content').innerHTML = `
+    <section class="card">
+      <div class="card-head">
+        <div class="filters">
+          <input id="kw" class="input search" placeholder="书名 / 作者 / ISBN（支持 * 与 ?）" value="${esc(state.bookQuery.keyword)}">
+          <select id="cat" class="select">${catOptions}</select>
+          <label class="muted" style="display:flex;align-items:center;gap:6px">
+            <input type="checkbox" id="onlyAvail" ${state.bookQuery.onlyAvailable ? 'checked' : ''}> 仅在架
+          </label>
+          <button class="btn primary" id="searchBtn">查询</button>
+          <button class="btn" id="resetBtn">重置</button>
+        </div>
+        ${isAdmin() ? '<button class="btn primary" id="addBtn">+ 新增图书</button>' : ''}
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th>编号</th><th>ISBN</th><th>书名</th><th>作者</th><th>分类</th><th>可借 / 总数</th><th>状态</th><th>操作</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      ${pager(total, page, size)}
+    </section>`;
+
+  const doSearch = () => {
+    state.bookQuery.keyword = $('#kw').value.trim();
+    state.bookQuery.categoryId = Number($('#cat').value);
+    state.bookQuery.onlyAvailable = $('#onlyAvail').checked;
+    state.bookQuery.page = 1;
+    loadBooks().catch(e => toast(e.message, 'error'));
+  };
+  $('#searchBtn').onclick = doSearch;
+  $('#kw').onkeydown = e => { if (e.key === 'Enter') doSearch(); };
+  $('#cat').onchange = doSearch;
+  $('#onlyAvail').onchange = doSearch;
+  $('#resetBtn').onclick = () => {
+    state.bookQuery = { keyword: '', categoryId: 0, onlyAvailable: false, page: 1, size: 8 };
+    loadBooks().catch(e => toast(e.message, 'error'));
+  };
+  if (isAdmin()) {
+    $('#addBtn').onclick = () => bookModal(null);
+    $$('[data-edit]').forEach(b => b.onclick = () => {
+      const item = items.find(x => x.bookId === Number(b.dataset.edit));
+      bookModal(item);
+    });
+    $$('[data-del]').forEach(b => b.onclick = async () => {
+      if (!confirm(`删除《${b.dataset.title}》？有借阅记录的图书会被拒绝删除。`)) return;
+      try {
+        await post('/api/books/delete', { bookId: Number(b.dataset.del) });
+        toast('已删除', 'ok');
+        loadBooks();
+      } catch (e) { toast(e.message, 'error'); }
+    });
+  }
+  bindPager(p => { state.bookQuery.page = p; loadBooks(); });
+}
+
+function pager(total, page, size) {
+  const pages = Math.max(1, Math.ceil(total / size));
+  let btns = `<button data-p="${page - 1}" ${page <= 1 ? 'disabled' : ''}>‹</button>`;
+  const start = Math.max(1, Math.min(page - 2, pages - 4));
+  for (let i = start; i <= Math.min(pages, start + 4); i++) {
+    btns += `<button data-p="${i}" class="${i === page ? 'on' : ''}">${i}</button>`;
+  }
+  btns += `<button data-p="${page + 1}" ${page >= pages ? 'disabled' : ''}>›</button>`;
+  return `<div class="pager">
+    <span>共 ${total} 条 · 第 ${page} / ${pages} 页</span>
+    <div class="pager-btns">${btns}</div>
+  </div>`;
+}
+
+function bindPager(cb) {
+  $$('[data-p]').forEach(b => b.onclick = () => {
+    const p = Number(b.dataset.p);
+    if (p >= 1) cb(p);
+  });
+}
+
+/* ------------------------------ 借阅 ------------------------------ */
+
+async function loadBorrow() {
+  const scope = isAdmin() ? 'active' : 'mine';
+  const d = await api('/api/borrows?scope=' + scope);
+  const items = d.items || [];
+  const rows = items.map(r => `
+    <tr>
+      <td class="num">${r.recordId}</td>
+      ${isAdmin() ? `<td>${esc(r.readerName)} <span class="muted">${esc(r.readerNo || '')}</span></td>` : ''}
+      <td class="title-cell">${esc(r.bookTitle)}</td>
+      <td class="num">${esc(r.borrowDate)}</td>
+      <td class="num">${esc(r.dueDate)}</td>
+      <td>${statusTag(r)}</td>
+      <td>${isAdmin() && r.status !== 1 ? `<button class="btn sm" data-ret="${r.recordId}">归还</button>
+        <button class="btn sm" data-renew="${r.recordId}">续借</button>` : ''}</td>
+    </tr>`).join('') || `<tr><td colspan="${isAdmin() ? 7 : 6}"><div class="empty">${isAdmin() ? '暂无在借记录' : '你还没有借过书'}</div></td></tr>`;
+
+  const form = isAdmin() ? `
+    <section class="card">
+      <div class="card-head"><h3>借书办理</h3><span class="muted">应还日期按读者可借天数自动计算</span></div>
+      <div class="card-body">
+        <div class="borrow-form">
+          <div class="field">
+            <label>读者（卡号或姓名）</label>
+            <input id="bReader" class="input" placeholder="例如 R001 或 李明">
+          </div>
+          <div class="field">
+            <label>图书（ISBN 或编号）</label>
+            <input id="bBook" class="input" placeholder="例如 9787111213826">
+          </div>
+          <button class="btn primary" id="borrowBtn">借 出</button>
+          <button class="btn" id="quotaBtn">查可借额度</button>
+        </div>
+      </div>
+    </section>` : '';
+
+  $('#content').innerHTML = `
+    ${form}
+    <section class="card">
+      <div class="card-head">
+        <h3>${isAdmin() ? '当前在借记录' : '我的借阅'}</h3>
+        <span class="muted">共 ${items.length} 条</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th>记录号</th>${isAdmin() ? '<th>读者</th>' : ''}<th>图书</th><th>借出日</th><th>应还日</th><th>状态</th><th>操作</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </section>`;
+
+  if (isAdmin()) {
+    $('#borrowBtn').onclick = async () => {
+      const reader = $('#bReader').value.trim();
+      const book = $('#bBook').value.trim();
+      if (!reader || !book) return toast('请填写读者与图书', 'error');
+      try {
+        const r = await post('/api/borrows/borrow', { reader, book });
+        toast(`借出成功，应还 ${r.record.dueDate}`, 'ok');
+        $('#bBook').value = '';
+        loadBorrow();
+      } catch (e) { toast(e.message, 'error'); }
+    };
+    $('#quotaBtn').onclick = async () => {
+      const q = $('#bReader').value.trim();
+      if (!q) return toast('先填写读者', 'error');
+      try {
+        const d2 = await api('/api/borrows/reader?q=' + encodeURIComponent(q));
+        toast(`${d2.user.name}（${d2.user.readerNo}）还可借 ${d2.user.quota} 本`, 'ok');
+      } catch (e) { toast(e.message, 'error'); }
+    };
+    $$('[data-ret]').forEach(b => b.onclick = async () => {
+      if (!confirm('确认归还？逾期将自动计算罚金。')) return;
+      try {
+        const r = await post('/api/borrows/return', { recordId: Number(b.dataset.ret) });
+        toast(Number(r.fine) > 0 ? `已归还，罚金 ${r.fine} 元` : '已归还', 'ok');
+        loadBorrow();
+      } catch (e) { toast(e.message, 'error'); }
+    });
+    $$('[data-renew]').forEach(b => b.onclick = async () => {
+      try {
+        const r = await post('/api/borrows/renew', { recordId: Number(b.dataset.renew) });
+        toast(`续借成功，应还日期 ${r.dueDate}`, 'ok');
+        loadBorrow();
+      } catch (e) { toast(e.message, 'error'); }
+    });
+  }
+}
+
+/* ------------------------------ 读者 ------------------------------ */
+
+async function loadReaders() {
+  if (!isAdmin()) return;
+  const q = state.readerQuery;
+  const params = new URLSearchParams({ keyword: q.keyword });
+  if (q.role) params.set('role', q.role);
+  if (q.status) params.set('status', q.status);
+  const d = await api('/api/readers?' + params);
+  state.readerRows = d.items || [];
+  const rows = state.readerRows.map(u => `
+    <tr>
+      <td class="num">${esc(u.username)}</td>
+      <td class="title-cell">${esc(u.name)}</td>
+      <td>${esc(u.roleLabel)}</td>
+      <td class="num">${esc(u.readerNo || '—')}</td>
+      <td class="num">${esc(u.phone || '—')}</td>
+      <td class="num">${u.maxBorrow || '—'}</td>
+      <td>${u.status === 1 ? '<span class="tag ok">启用</span>' : '<span class="tag danger">停用</span>'}</td>
+      <td>
+        <button class="btn sm" data-edit="${u.userId}">编辑</button>
+        <button class="btn sm ${u.status === 1 ? 'ghost-danger' : ''}" data-toggle="${u.userId}" data-on="${u.status === 1 ? 0 : 1}">
+          ${u.status === 1 ? '停用' : '启用'}
+        </button>
+      </td>
+    </tr>`).join('') || '<tr><td colspan="8"><div class="empty">没有匹配的读者</div></td></tr>';
+
+  $('#content').innerHTML = `
+    <section class="card">
+      <div class="card-head">
+        <div class="filters">
+          <input id="rkw" class="input search" placeholder="姓名 / 登录名 / 读者号" value="${esc(q.keyword)}">
+          <select id="rrole" class="select">
+            <option value="">全部角色</option>
+            <option value="READER"${q.role === 'READER' ? ' selected' : ''}>读者</option>
+            <option value="ADMIN"${q.role === 'ADMIN' ? ' selected' : ''}>管理员</option>
+          </select>
+          <select id="rstatus" class="select">
+            <option value="">全部状态</option>
+            <option value="1"${q.status === '1' ? ' selected' : ''}>启用</option>
+            <option value="0"${q.status === '0' ? ' selected' : ''}>停用</option>
+          </select>
+          <button class="btn primary" id="rsearch">查询</button>
+        </div>
+        <button class="btn primary" id="radd">+ 新增读者</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th>登录名</th><th>姓名</th><th>角色</th><th>读者号</th><th>手机</th><th>可借上限</th><th>状态</th><th>操作</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </section>`;
+
+  $('#rsearch').onclick = () => {
+    state.readerQuery = {
+      keyword: $('#rkw').value.trim(),
+      role: $('#rrole').value,
+      status: $('#rstatus').value,
+    };
+    loadReaders().catch(e => toast(e.message, 'error'));
+  };
+  $('#rkw').onkeydown = e => { if (e.key === 'Enter') $('#rsearch').click(); };
+  $('#radd').onclick = () => readerModal(null);
+  $$('[data-edit]').forEach(b => b.onclick = () => {
+    readerModal(state.readerRows.find(x => x.userId === Number(b.dataset.edit)));
+  });
+  $$('[data-toggle]').forEach(b => b.onclick = async () => {
+    try {
+      await post('/api/readers/toggle', {
+        userId: Number(b.dataset.toggle), enabled: b.dataset.on === '1',
+      });
+      toast('状态已更新', 'ok');
+      loadReaders();
+    } catch (e) { toast(e.message, 'error'); }
+  });
+}
+
+/* ------------------------------ 统计 ------------------------------ */
+
+async function loadStats() {
+  const d = await api('/api/stats');
+  const rank = d.rank || [];
+  const maxRank = Math.max(1, ...rank.map(r => Number(r.count)));
+  const rankRows = rank.map((r, i) => `
+    <div class="rank-row">
+      <span class="rank-name">${i + 1}. ${esc(r.title)}</span>
+      <div class="rank-track"><div class="rank-fill" style="width:${Math.round(Number(r.count) / maxRank * 100)}%"></div></div>
+      <span class="rank-count">${r.count}</span>
+    </div>`).join('') || '<div class="empty">暂无借阅数据</div>';
+
+  const cats = (d.categories || []).map(c => `
+    <tr><td>${esc(c.name)}</td><td class="num">${c.count}</td></tr>`).join('')
+    || '<tr><td colspan="2"><div class="empty">暂无数据</div></td></tr>';
+
+  const overdue = (d.overdue || []).map(r => `
+    <tr>
+      <td>${esc(r.readerName)}</td>
+      <td class="title-cell">${esc(r.bookTitle)}</td>
+      <td class="num">${esc(r.dueDate)}</td>
+      <td><span class="tag danger">${r.overdueDays} 天</span></td>
+      <td class="num">${Number(r.overdueDays) * 0.2 > 20 ? '20.00' : (Number(r.overdueDays) * 0.2).toFixed(2)}</td>
+    </tr>`).join('') || '<tr><td colspan="5"><div class="empty">没有逾期记录</div></td></tr>';
+
+  $('#content').innerHTML = `
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-head"><h3>借阅排行</h3><span class="muted">按累计借阅次数</span></div>
+        <div class="card-body">${rankRows}</div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h3>分类借阅占比</h3><span class="muted">按分类汇总</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>分类</th><th>借阅次数</th></tr></thead>
+            <tbody>${cats}</tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+    <section class="card">
+      <div class="card-head"><h3>逾期清单</h3><span class="muted">罚金按每日 0.2 元、封顶 20 元</span></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>读者</th><th>图书</th><th>应还日期</th><th>逾期天数</th><th>应缴罚金</th></tr></thead>
+          <tbody>${overdue}</tbody>
+        </table>
+      </div>
+    </section>`;
+}
+
+/* ------------------------------ 弹窗 ------------------------------ */
+
+function openModal(html) {
+  $('#modalBox').innerHTML = html;
+  $('#modal').classList.remove('hidden');
+  $$('#modalBox [data-close]').forEach(b => b.onclick = closeModal);
+  $('#modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
+}
+function closeModal() {
+  $('#modal').classList.add('hidden');
+  $('#modalBox').innerHTML = '';
+}
+
+async function bookModal(book) {
+  await ensureCategories();
+  const isNew = !book;
+  const opts = state.categories.map(c =>
+    `<option value="${c.id}"${book && book.categoryId === c.id ? ' selected' : ''}>${esc(c.name)}</option>`).join('');
+  openModal(`
+    <h3>${isNew ? '新增图书' : '编辑图书'}</h3>
+    <p class="muted">ISBN 需唯一；总册数减少时不能低于已借出数量</p>
+    <div class="form-grid">
+      <div class="field full"><label>书名</label><input id="fTitle" class="input" value="${book ? esc(book.title) : ''}"></div>
+      <div class="field"><label>ISBN</label><input id="fIsbn" class="input" value="${book ? esc(book.isbn) : ''}"></div>
+      <div class="field"><label>作者</label><input id="fAuthor" class="input" value="${book ? esc(book.author) : ''}"></div>
+      <div class="field"><label>出版社</label><input id="fPublisher" class="input" value="${book ? esc(book.publisher) : ''}"></div>
+      <div class="field"><label>分类</label><select id="fCat" class="select">${opts}</select></div>
+      <div class="field"><label>价格</label><input id="fPrice" class="input" value="${book ? book.price : '0'}"></div>
+      <div class="field"><label>总册数</label><input id="fTotal" class="input" type="number" min="1" value="${book ? book.totalCount : 1}"></div>
+      <div class="field full"><label>出版日期</label><input id="fDate" class="input" type="date" value="${book ? book.publishDate : ''}"></div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn" data-close>取消</button>
+      <button class="btn primary" id="saveBook">保存</button>
+    </div>`);
+  $('#saveBook').onclick = async () => {
+    const body = {
+      bookId: book ? book.bookId : 0,
+      title: $('#fTitle').value.trim(),
+      isbn: $('#fIsbn').value.trim(),
+      author: $('#fAuthor').value.trim(),
+      publisher: $('#fPublisher').value.trim(),
+      categoryId: Number($('#fCat').value),
+      price: $('#fPrice').value,
+      totalCount: Number($('#fTotal').value),
+      publishDate: $('#fDate').value,
+    };
+    if (!body.title || !body.isbn) return toast('书名与 ISBN 必填', 'error');
+    try {
+      await post('/api/books/save', body);
+      closeModal();
+      toast('已保存', 'ok');
+      loadBooks();
+    } catch (e) { toast(e.message, 'error'); }
+  };
+}
+
+function readerModal(user) {
+  const isNew = !user;
+  openModal(`
+    <h3>${isNew ? '新增读者' : '编辑读者'}</h3>
+    <p class="muted">${isNew ? '默认密码为 123456，登录后可自行修改' : '登录名与读者号创建后不可修改'}</p>
+    <div class="form-grid">
+      <div class="field"><label>登录名</label><input id="uName" class="input" value="${user ? esc(user.username) : ''}" ${isNew ? '' : 'disabled'}></div>
+      <div class="field"><label>姓名</label><input id="uReal" class="input" value="${user ? esc(user.name) : ''}"></div>
+      <div class="field"><label>读者号</label><input id="uNo" class="input" value="${user ? esc(user.readerNo) : ''}" ${isNew ? '' : 'disabled'}></div>
+      <div class="field"><label>手机</label><input id="uPhone" class="input" value="${user ? esc(user.phone) : ''}"></div>
+      <div class="field"><label>可借上限</label><input id="uMax" class="input" type="number" min="1" value="${user ? user.maxBorrow : 5}"></div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn" data-close>取消</button>
+      <button class="btn primary" id="saveReader">保存</button>
+    </div>`);
+  $('#saveReader').onclick = async () => {
+    const body = {
+      userId: user ? user.userId : 0,
+      username: $('#uName').value.trim(),
+      name: $('#uReal').value.trim(),
+      readerNo: $('#uNo').value.trim(),
+      phone: $('#uPhone').value.trim(),
+      maxBorrow: Number($('#uMax').value),
+      password: '123456',
+    };
+    if (!body.name) return toast('姓名必填', 'error');
+    if (isNew && (!body.username || !body.readerNo)) return toast('登录名与读者号必填', 'error');
+    try {
+      await post('/api/readers/save', body);
+      closeModal();
+      toast('已保存', 'ok');
+      loadReaders();
+    } catch (e) { toast(e.message, 'error'); }
+  };
+}
+
+/* ------------------------------ 启动 ------------------------------ */
+
+(async function boot() {
+  try {
+    const d = await api('/api/me');
+    showApp(d.user);
+  } catch (e) {
+    showLogin();
+  }
+})();

@@ -1,0 +1,222 @@
+# 图书管理系统
+
+面向高校院系图书室与中小型图书馆的借阅管理系统，Java 实现。按「表示层 — 业务层 — 数据访问层 — 模型层」四层组织，提供 Swing 桌面、Web 和控制台三种界面。
+
+默认使用嵌入式 H2 数据库，**解压即可运行，无需安装数据库**；改四行配置即可切换到 MySQL 8.0。
+
+![主界面](shots/1-dashboard.png)
+
+## 功能
+
+| 模块 | 内容 |
+|------|------|
+| 登录鉴权 | 管理员 / 读者两种角色；密码 SHA-256 加盐存储；图形界面下连续 5 次失败锁定 5 分钟 |
+| 图书管理 | 多条件检索（书名 / 作者 / 出版社 / ISBN），支持 `*` `?` 通配符；增删改查；库存校验 |
+| 借阅办理 | 借书、还书、续借；借阅上限校验；重复借阅拦截；原子扣减库存 |
+| 读者管理 | 读者检索、新增、启用 / 停用、重置密码 |
+| 统计报表 | 借阅排行、分类统计、逾期清单、罚金计算（每日 0.2 元，封顶 20 元） |
+
+## 技术栈
+
+- JDK 17 及以上（开发与验证使用 JDK 25）
+- Swing（界面全自绘，图表零第三方依赖）
+- JDBC + `PreparedStatement`，无 ORM、无连接池
+- H2 2.2.224（默认，MySQL 兼容模式）/ MySQL 8.0（可选）
+- 构建：`javac` 直编或 Maven
+
+## 目录结构
+
+```text
+图书管理系统/
+├── run.cmd                     # 一键编译并启动（Windows）
+├── pom.xml                     # Maven 配置
+├── lib/                        # 离线依赖，无 Maven 也能编译
+│   ├── h2.jar
+│   └── mysql-connector-j.jar
+├── sql/
+│   ├── schema-mysql.sql        # MySQL 建库建表
+│   └── init-mysql.sql          # MySQL 初始数据
+├── src/main/java/com/hznu/library/
+│   ├── Main.java               # 入口
+│   ├── entity/                 # Book、User、Admin、Reader、BorrowRecord、Category…
+│   ├── dao/                    # BaseDao 与四个子接口，impl/ 下是 JDBC 实现
+│   ├── service/                # BookService、UserService、BorrowService、BookQuery
+│   ├── ui/swing/               # 主窗口、登录、五个页面、对话框、Theme、Widgets
+│   ├── ui/console/             # ConsoleApp 控制台界面
+│   ├── util/                   # DBUtil、PasswordUtil、LikePattern、InputUtil
+│   └── exception/              # BizException、DataAccessException
+├── src/main/resources/
+│   ├── db.properties           # 连接配置（默认 H2，可切 MySQL）
+│   ├── schema-h2.sql           # 嵌入式库建表
+│   └── init-h2.sql             # 嵌入式库初始数据
+├── test/
+│   ├── SmokeTest.java          # 43 项业务规则冒烟测试
+│   └── UiShot.java             # 界面离屏截图（开发自检）
+└── shots/                      # 界面截图
+```
+
+## 快速开始
+
+### 方式一：双击 `run.cmd`（Windows，最省事）
+
+每次运行自动重新编译，编译失败时停止启动。首次打开会自动创建 data/ 数据库。
+
+- run.cmd 启动桌面版
+- run.cmd --console 启动控制台
+- test.cmd 运行 43 项业务测试
+
+### 方式二（仅编译）
+
+在项目目录运行 compile.cmd。
+
+### 方式三：Maven
+
+```bash
+mvn clean package
+java -jar target/library-system-1.0.0.jar
+```
+
+注意：`pom.xml` 没有配置 shade / assembly 插件，打出的 jar 不含依赖，直接 `java -jar` 会提示驱动缺失。若要单文件分发，先加 `maven-shade-plugin`，或在 `MANIFEST` 里补 `Class-Path`。
+
+## Web 版（浏览器访问）
+
+除了 Swing 桌面版与控制台版，项目还有一套网页版：JDK 自带的 `HttpServer` 提供 JSON 接口，前端是一个单页应用，**零第三方依赖**，不用装 Tomcat。
+
+### 启动
+
+```bat
+run-web.cmd            :: 默认 http://localhost:8080，会自动打开浏览器
+run-web.cmd 8081       :: 端口被占用时换一个
+```
+
+默认使用 H2。同一目录的 H2 文件一次供一个进程使用，请先关闭桌面版或控制台。网页服务启动成功后才会尝试打开指定端口。
+
+浏览器打开 `http://localhost:8080`，账号与桌面版相同（`admin / 123456`、`R001 / 123456`）。
+
+### 结构
+
+| 位置 | 作用 |
+|------|------|
+| `web/WebServer.java` | 路由、会话、JSON 序列化、静态资源托管 |
+| `web/Json.java` | 极简 JSON 构造与解析，不引 Jackson |
+| `resources/web/index.html` | 页面骨架（登录页 + 侧边导航 + 内容区） |
+| `resources/web/app.css` | 视觉规范，配色与文档一致（主色 `#1565C0`） |
+| `resources/web/app.js` | 五个页面的渲染与交互，约 600 行 |
+
+### 接口
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/api/login` | 登录，返回用户信息并种下 `LIB_TOKEN` Cookie（30 分钟） |
+| GET | `/api/dashboard` | KPI、最近借阅、近 7 日借阅量、逾期提醒 |
+| GET | `/api/books` | 检索图书，支持 `keyword`、`categoryId`、`onlyAvailable`、`page` |
+| POST | `/api/books/save`、`/api/books/delete` | 新增 / 修改 / 删除（管理员） |
+| GET | `/api/borrows?scope=active\|mine\|overdue` | 借阅记录 |
+| POST | `/api/borrows/borrow`、`/return`、`/renew` | 借出、归还、续借 |
+| GET | `/api/readers`、POST `/api/readers/save`、`/toggle` | 读者管理（管理员） |
+| GET | `/api/stats` | 借阅排行、分类占比、逾期清单 |
+
+设计上仍是四层：`WebServer` 只做「解析请求 → 调 Service → 写 JSON」，业务规则一行都没搬进 Web 层，与 Swing 版共用同一套 `BookService` / `BorrowService` / `UserService`。会话只存在进程内存里，服务重启后需要重新登录，这是有意的简化——课程项目不引 Redis，也不写 token 表。
+
+## 部署到其他机器
+
+已提供两个打包好的部署包，拷走解压即用，不需要重新编译。
+
+| 包 | 环境要求 | 说明 |
+|----|---------|------|
+| `图书管理系统-部署包.zip`（4.9 MB） | 目标机需 JDK 17+ | 解压后双击 `run.bat`；配置文件在 `resources/` 下，可直接改，切 MySQL 不用重编译 |
+| `图书管理系统-免JDK版.zip`（54 MB） | 无，自带 Java 运行时 | `jpackage` 生成，双击 `LibrarySystem.exe` 运行；配置已打进 jar，改配置需重新打包 |
+
+各版本的数据保存在各自运行目录中，互不自动同步。
+
+## 切换到 MySQL
+
+系统默认走 H2，业务代码完全按 JDBC 标准接口编写，切库不需要改一行 Java 代码。
+
+**第 1 步（仅空库）** 建表脚本会删除同名表。已有项目库直接跳到第 2 步，切勿在原库上重新初始化。
+
+```bash
+mysql -u root -p < sql/schema-mysql.sql
+mysql -u root -p < sql/init-mysql.sql
+mysql -u root -p < sql/demo-data-mysql.sql   # 可选：生成借阅与逾期记录，便于演示
+```
+
+前两个脚本创建 `library_db` 库、四张表与 13 本图书、6 个账号。第三个脚本是**可选的演示数据**：4 条借阅记录（1 条逾期、2 条在借、1 条已还），执行后工作台、逾期清单、借阅排行才有内容可看。
+
+三个脚本内部都写了 `SET NAMES utf8mb4`。中文 Windows 下 mysql 客户端默认字符集不是 utf8mb4，漏掉这行会报 `Data too long for column 'name'`——不是表结构问题，是编码问题。
+
+**第 2 步** 将源码版的 src/main/resources/db.properties 或部署版的 resources/db.properties 替换为以下内容，填写自己的数据库账号和密码。提交项目时恢复默认配置。
+
+    jdbc.driver=com.mysql.cj.jdbc.Driver
+    jdbc.url=jdbc:mysql://localhost:3306/library_db?characterEncoding=UTF-8&serverTimezone=Asia/Shanghai
+    jdbc.username=your_user
+    jdbc.password=your_password
+
+## 演示账号
+
+所有账号密码均为 `123456`。
+
+| 账号 | 角色 | 说明 |
+|------|------|------|
+| `admin` | 管理员 | 全部功能，含图书增删改、读者管理、统计报表 |
+| `R001` | 读者 | 可借 5 本、借期 30 天 |
+| `R007` / `R014` / `R021` / `R033` | 读者 | R033 初始停用，其余可登录 |
+
+初始图书 13 种。**借阅记录默认不带**——执行 `sql/demo-data-mysql.sql` 后会生成 4 条：1 条逾期、2 条在借、1 条已归还，工作台与统计页随即有数据可看。
+
+## 测试
+
+在命令行运行 **test.cmd**。每次新建 H2 内存库，不读写工作数据库。失败时返回非零退出码。
+
+| 场景 | 操作 | 预期结果 |
+|---|---|---|
+| 登录 | 使用管理员演示账号 | 返回管理员角色 |
+| 检索 | 输入 java* | 通配符转换为 java% |
+| 借阅 | 借一本有库存的图书 | 可借数减一 |
+| 重复借阅 | 未还书时再次借同一本 | 拒绝操作 |
+| 归还 | 归还逾期 10 天的图书 | 罚金 2.00 元 |
+| 删除 | 删除已有借阅历史的图书 | 阻止删除 |
+
+覆盖范围：登录鉴权、角色多态、通配符转换（含 `%` `_` 转义）、借还事务、重复借阅、借阅上限、逾期判定、罚金封顶、图书与读者 CRUD、删除保护、统计查询。
+
+`test/UiShot.java` 用于把六个界面离屏渲染成 PNG（开发自检用，不影响运行）：
+
+```bash
+javac -encoding UTF-8 -d build -cp "build;lib/h2.jar" test/UiShot.java
+java -Dfile.encoding=UTF-8 -cp "build;src/main/resources;lib/h2.jar" com.hznu.library.UiShot shots
+```
+
+## 常见问题
+
+**启动提示「数据库初始化失败」**
+
+确认 `lib/` 下驱动 jar 存在，且 `db.properties` 里的 URL、账号密码与当前数据库匹配。切到 MySQL 时若忘了执行 `sql/` 下的脚本，会提示表不存在。
+
+**想重置演示数据**
+
+关掉程序，先备份并重命名项目根目录的 `data/` 文件夹，重新启动。H2 会重新建表并灌入初始数据。
+
+**界面字体在 4K 屏上偏小**
+
+启动时加缩放参数：
+
+```bash
+java -Dsun.java2d.uiScale=1.5 -cp "..." com.hznu.library.Main
+```
+
+**没有图形环境（服务器 / 远程终端）**
+
+用控制台界面：`run.cmd --console` 或命令行加 `--console`。
+
+**中文显示成乱码**
+
+Windows 终端需先执行 `chcp 65001`（`run.cmd` 已内置），运行命令保留 `-Dfile.encoding=UTF-8`。
+
+## 设计文档
+
+详细的架构、类结构、数据库设计、流程与界面规范见同目录上级的《图书管理系统总体框架设计.docx》。核心设计约定：
+
+- 事务开在 Service 层，`DBUtil` 用 `ThreadLocal` 把连接绑定到当前线程，DAO 取到的是同一个连接
+- 库存扣减用 `UPDATE ... WHERE available_count > 0` 条件更新，不写「先查再改」
+- 通配符转换 `LikePattern.toLike()` 是不碰数据库的纯函数，先转义 `\ % _`、再替换 `* ?`
+- 界面层只做三件事：取值、调 Service、渲染；耗时查询走 `SwingWorker`
