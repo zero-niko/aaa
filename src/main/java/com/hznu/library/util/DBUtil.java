@@ -4,6 +4,7 @@ import com.hznu.library.exception.DataAccessException;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -45,7 +46,7 @@ public final class DBUtil {
             throw new DataAccessException("读取 db.properties 失败", e);
         }
         driver = p.getProperty("jdbc.driver", "org.h2.Driver");
-        url = p.getProperty("jdbc.url");
+        url = resolveUrl(p.getProperty("jdbc.url"));
         username = p.getProperty("jdbc.username", "sa");
         password = p.getProperty("jdbc.password", "");
         try {
@@ -57,6 +58,47 @@ public final class DBUtil {
             initEmbeddedSchema();
         }
         initialized = true;
+    }
+
+    /** 所有入口共用用户级数据目录，不依赖启动位置、可执行文件路径或相邻文件夹。 */
+    static Path dataDirectory(String override, String localAppData, String userHome) {
+        if (override != null && !override.isBlank()) {
+            Path explicit = Path.of(override);
+            if (!explicit.isAbsolute()) throw new DataAccessException("LIBRARY_DATA_DIR 需要设置为绝对路径");
+            return explicit.normalize();
+        }
+        if (localAppData != null && !localAppData.isBlank() && Path.of(localAppData).isAbsolute()) {
+            return Path.of(localAppData, "LibrarySystem", "data").normalize();
+        }
+        return Path.of(userHome, ".library-system", "data").toAbsolutePath().normalize();
+    }
+
+    private static String resolveUrl(String configured) {
+        String prefix = "jdbc:h2:${library.data}/library;";
+        if (configured == null || !configured.startsWith(prefix)) return configured;
+        Path data = dataDirectory(System.getenv("LIBRARY_DATA_DIR"),
+                System.getenv("LOCALAPPDATA"), System.getProperty("user.home"));
+        String path = data.resolve("library").toString().replace('\\', '/');
+        if (path.contains(";")) throw new DataAccessException("数据库目录不能包含分号");
+        System.out.println("图书数据库：" + path + ".mv.db");
+        return "jdbc:h2:" + path + ";" + configured.substring(prefix.length());
+    }
+
+    /** H2 在同一进程和自动混合模式下均可查询表的最后变更序号。 */
+    public static long revision() {
+        init();
+        if (!url.startsWith("jdbc:h2:")) return 0;
+        Connection conn = getConnection();
+        try (Statement stmt = conn.createStatement();
+             var rows = stmt.executeQuery("SELECT MAX(last_modification) FROM information_schema.tables "
+                     + "WHERE table_schema = CURRENT_SCHEMA AND table_name IN "
+                     + "('t_book','t_borrow_record','t_user','t_category')")) {
+            return rows.next() ? rows.getLong(1) : 0;
+        } catch (SQLException ex) {
+            throw new DataAccessException("无法读取数据版本", ex);
+        } finally {
+            close(conn);
+        }
     }
 
     /** 测试进程专用，拒绝复用任何已打开的业务库。 */

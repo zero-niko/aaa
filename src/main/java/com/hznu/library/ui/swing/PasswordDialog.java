@@ -25,7 +25,8 @@ public class PasswordDialog extends JDialog {
     public PasswordDialog(Frame owner, User session) {
         super(owner, "修改密码", true);
         this.session = session;
-        setSize(380, 330);
+        setSize(396, 337);
+        setResizable(false);
         setLocationRelativeTo(owner);
         setContentPane(buildContent());
     }
@@ -44,6 +45,7 @@ public class PasswordDialog extends JDialog {
         form.add(Box.createVerticalStrut(6));
         errorLabel.setFont(Theme.TINY);
         errorLabel.setForeground(Theme.DANGER);
+        errorLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
         form.add(errorLabel);
         root.add(form, BorderLayout.CENTER);
 
@@ -51,8 +53,9 @@ public class PasswordDialog extends JDialog {
         actions.setOpaque(false);
         Widgets.Btn cancel = new Widgets.Btn("取消", false, null);
         cancel.addActionListener(e -> dispose());
-        Widgets.Btn save = new Widgets.Btn("确定", true, Theme.PRIMARY);
+        Widgets.Btn save = new Widgets.Btn("确认修改", true, Theme.PRIMARY);
         save.addActionListener(e -> save());
+        getRootPane().setDefaultButton(save);
         actions.add(cancel);
         actions.add(save);
         root.add(actions, BorderLayout.SOUTH);
@@ -62,6 +65,7 @@ public class PasswordDialog extends JDialog {
     private JPanel row(String label, JComponent field) {
         JPanel p = new JPanel(new BorderLayout(0, 4));
         p.setOpaque(false);
+        p.setAlignmentX(Component.LEFT_ALIGNMENT);
         p.setMaximumSize(new Dimension(Integer.MAX_VALUE, 62));
         p.setBorder(new EmptyBorder(4, 0, 4, 0));
         JLabel l = new JLabel(label);
@@ -82,10 +86,12 @@ public class PasswordDialog extends JDialog {
         }
         try {
             userService.changePassword(session.getUserId(),
-                    new String(oldField.getPassword()), newPwd);
-            JOptionPane.showMessageDialog(this, "密码已修改，下次登录请使用新密码", "成功",
+                    new String(oldField.getPassword()), newPwd, confirm);
+            JOptionPane.showMessageDialog(this, "密码已修改，请使用新密码重新登录", "成功",
                     JOptionPane.INFORMATION_MESSAGE);
             dispose();
+        } catch (com.hznu.library.exception.DataAccessException e) {
+            errorLabel.setText("保存失败，请检查数据库连接");
         } catch (BizException e) {
             errorLabel.setText(e.getMessage());
         }

@@ -55,6 +55,11 @@ public class UserDaoImpl extends AbstractDao<User> implements UserDao {
     }
 
     @Override
+    public User lockForBorrow(int userId) {
+        return queryOne("SELECT * FROM t_user WHERE user_id = ? FOR UPDATE", userId);
+    }
+
+    @Override
     public User findByUsername(String username) {
         return queryOne("SELECT * FROM t_user WHERE LOWER(username) = LOWER(?)", username);
     }
@@ -117,9 +122,9 @@ public class UserDaoImpl extends AbstractDao<User> implements UserDao {
     }
 
     @Override
-    public int updatePassword(int userId, String passwordHash, String salt) {
-        return execute("UPDATE t_user SET password = ?, salt = ? WHERE user_id = ?",
-                passwordHash, salt, userId);
+    public int updatePassword(int userId, String passwordHash, String salt, String oldSalt) {
+        return execute("UPDATE t_user SET password = ?, salt = ? WHERE user_id = ? AND salt = ? AND status = 1",
+                passwordHash, salt, userId, oldSalt);
     }
 
     @Override

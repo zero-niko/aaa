@@ -18,6 +18,21 @@ public final class InputUtil {
         return SCANNER.nextLine().trim();
     }
 
+    public static String readPassword(String prompt) {
+        var terminal = System.console();
+        if (terminal == null) {
+            System.out.print(prompt);
+            return SCANNER.nextLine();
+        }
+        char[] chars = terminal.readPassword("%s", prompt);
+        if (chars == null) return "";
+        try {
+            return new String(chars);
+        } finally {
+            java.util.Arrays.fill(chars, (char) 0);
+        }
+    }
+
     /** 读整数，非数字时提示重新输入而不是抛出异常 */
     public static int readInt(String prompt) {
         while (true) {

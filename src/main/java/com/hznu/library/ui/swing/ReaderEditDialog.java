@@ -23,6 +23,7 @@ public class ReaderEditDialog extends JDialog {
     private final Widgets.Field nameField = new Widgets.Field("真实姓名", 20);
     private final Widgets.Field usernameField = new Widgets.Field("登录名，新增后不可改", 20);
     private final Widgets.PasswordField passwordField = new Widgets.PasswordField("初始密码，至少 6 位", 20);
+    private final Widgets.PasswordField confirmField = new Widgets.PasswordField("再次输入初始密码", 20);
     private final Widgets.Field phoneField = new Widgets.Field("手机号", 20);
     private final Widgets.Field maxBorrowField = new Widgets.Field("可借册数", 20);
     private final Widgets.Field borrowDaysField = new Widgets.Field("可借天数", 20);
@@ -34,7 +35,8 @@ public class ReaderEditDialog extends JDialog {
         this.userService = userService;
         this.origin = user;
         this.isNew = user == null;
-        setSize(420, 520);
+        setSize(640, 440);
+        setMinimumSize(new Dimension(520, 428));
         setLocationRelativeTo(owner);
         setContentPane(buildContent());
 
@@ -66,21 +68,25 @@ public class ReaderEditDialog extends JDialog {
 
         JPanel form = new JPanel();
         form.setOpaque(false);
-        form.setLayout(new BoxLayout(form, BoxLayout.Y_AXIS));
+        form.setLayout(new GridLayout(0, 2, 16, 4));
         form.add(row("读者编号", readerNoField));
         form.add(row("姓名", nameField));
         form.add(row("登录名", usernameField));
+        form.add(row("手机号", phoneField));
         if (isNew) {
             form.add(row("初始密码", passwordField));
+            form.add(row("确认密码", confirmField));
         }
-        form.add(row("手机号", phoneField));
         form.add(row("可借上限（册）", maxBorrowField));
         form.add(row("可借天数", borrowDaysField));
-        form.add(Box.createVerticalStrut(6));
+        errorLabel.setBorder(new EmptyBorder(6, 0, 10, 0));
         errorLabel.setFont(Theme.TINY);
         errorLabel.setForeground(Theme.DANGER);
-        form.add(errorLabel);
-        root.add(form, BorderLayout.CENTER);
+        JPanel center = new JPanel(new BorderLayout());
+        center.setOpaque(false);
+        center.add(form, BorderLayout.CENTER);
+        center.add(errorLabel, BorderLayout.SOUTH);
+        root.add(center, BorderLayout.CENTER);
 
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
         actions.setOpaque(false);
@@ -119,7 +125,7 @@ public class ReaderEditDialog extends JDialog {
                 reader.setMaxBorrow(parseInt(maxBorrowField.getText(), 5));
                 reader.setBorrowDays(parseInt(borrowDaysField.getText(), 30));
                 reader.setStatus(1);
-                userService.register(reader, new String(passwordField.getPassword()));
+                userService.register(reader, new String(passwordField.getPassword()), new String(confirmField.getPassword()));
             } else {
                 Reader reader = (Reader) origin;
                 reader.setReaderNo(readerNoField.getText().trim());

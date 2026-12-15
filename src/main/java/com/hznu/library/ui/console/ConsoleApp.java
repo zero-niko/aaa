@@ -55,7 +55,7 @@ public class ConsoleApp {
             if (username.isEmpty()) {
                 return null;
             }
-            String password = InputUtil.readLine("密码：");
+            String password = InputUtil.readPassword("密码：");
             try {
                 User user = userService.login(username, password);
                 System.out.println("登录成功：" + user.displayName());
@@ -79,6 +79,7 @@ public class ConsoleApp {
             System.out.println(" 4. 在借记录");
             System.out.println(" 5. 逾期清单");
             System.out.println(" 6. 借阅排行");
+            System.out.println(" 7. 修改密码");
             System.out.println(" 0. 退出");
             int choice = InputUtil.readInt("请选择：");
             switch (choice) {
@@ -88,6 +89,7 @@ public class ConsoleApp {
                 case 4 -> printRecords(borrowService.listActive(), true);
                 case 5 -> printRecords(borrowService.listOverdue(), true);
                 case 6 -> printRank();
+                case 7 -> changePassword(user);
                 case 0 -> {
                     return;
                 }
@@ -103,6 +105,7 @@ public class ConsoleApp {
             System.out.println(" 1. 图书查询");
             System.out.println(" 2. 我的借阅");
             System.out.println(" 3. 还书");
+            System.out.println(" 7. 修改密码");
             System.out.println(" 0. 退出");
             int choice = InputUtil.readInt("请选择：");
             switch (choice) {
@@ -120,11 +123,25 @@ public class ConsoleApp {
                         doReturn(id);
                     }
                 }
+                case 7 -> changePassword(user);
                 case 0 -> {
                     return;
                 }
                 default -> System.out.println("  无此选项");
             }
+        }
+    }
+
+    private void changePassword(User user) {
+        String current = InputUtil.readPassword("当前密码（回车取消）：");
+        if (current.isEmpty()) return;
+        String password = InputUtil.readPassword("新密码（至少 6 位）：");
+        String confirm = InputUtil.readPassword("确认新密码：");
+        try {
+            userService.changePassword(user.getUserId(), current, password, confirm);
+            System.out.println("密码已修改，下次登录请使用新密码");
+        } catch (BizException e) {
+            System.out.println(e.getMessage());
         }
     }
 

@@ -77,6 +77,17 @@ public class BorrowRecordDaoImpl extends AbstractDao<BorrowRecord> implements Bo
     }
 
     @Override
+    public BorrowRecord lockForReturn(long recordId) {
+        return queryOne("SELECT * FROM t_borrow_record WHERE record_id = ? FOR UPDATE", recordId);
+    }
+
+    @Override
+    public int extendLoan(long recordId, LocalDate dueDate) {
+        return execute("UPDATE t_borrow_record SET due_date=?, renew_count=1 "
+                + "WHERE record_id=? AND status=0 AND renew_count=0", dueDate, recordId);
+    }
+
+    @Override
     public BorrowRecord findByRecordId(long recordId) {
         return queryOne(BASE_SELECT + " WHERE r.record_id = ?", recordId);
     }
@@ -118,7 +129,7 @@ public class BorrowRecordDaoImpl extends AbstractDao<BorrowRecord> implements Bo
         List<BorrowRecord> list = query(BASE_SELECT + " WHERE r.status = 0 AND r.due_date < ?",
                 LocalDate.now());
         int updated = 0;
-        String sql = "UPDATE t_borrow_record SET status = ?, fine = ? WHERE record_id = ?";
+        String sql = "UPDATE t_borrow_record SET status = ?, fine = ? WHERE record_id = ? AND status=0";
         for (BorrowRecord r : list) {
             r.setStatus(BorrowStatus.OVERDUE.getCode());
             updated += execute(sql, r.getStatus(), r.calcFine(), r.getRecordId());

@@ -4,6 +4,8 @@ import com.hznu.library.entity.User;
 import com.hznu.library.exception.DataAccessException;
 import com.hznu.library.service.UserService;
 import com.hznu.library.ui.swing.LoginFrame;
+import com.hznu.library.ui.swing.PasswordDialog;
+import com.hznu.library.ui.swing.ReaderEditDialog;
 import com.hznu.library.ui.swing.BookDetailDialog;
 import com.hznu.library.ui.swing.BookEditDialog;
 import com.hznu.library.ui.swing.MainFrame;
@@ -58,6 +60,8 @@ public class UiShot {
         SwingUtilities.invokeAndWait(() -> {
             var service = new com.hznu.library.service.BookService();
             var book = service.findById(books.get(0).getBookId());
+            captureDialog(new PasswordDialog(null, admin), new File(outDir, "8-password.png"));
+            captureDialog(new ReaderEditDialog(null, null, users), new File(outDir, "9-reader.png"));
             captureDialog(new BookDetailDialog(null, book, () -> {}), new File(outDir, "6-detail.png"));
             captureDialog(new BookEditDialog(null, book, service.categories()), new File(outDir, "7-edit.png"));
         });

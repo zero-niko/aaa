@@ -45,7 +45,7 @@ public final class WebServer {
     /** token → 会话，进程内保存，重启后需重新登录 */
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
 
-    private record Session(int userId, String role, String name, String readerNo, long expireAt) {
+    private record Session(int userId, String role, String name, String readerNo, String salt, long expireAt) {
     }
 
     public static void main(String[] args) {
@@ -70,13 +70,29 @@ public final class WebServer {
         new WebServer().start(port);
     }
 
+    private static String localUrl;
+
+    /** EXE 内嵌网页只在回环地址监听，端口由系统分配，不干扰独立网页服务。 */
+    public static synchronized String desktopUrl() throws IOException {
+        if (localUrl == null) {
+            int port = new WebServer().listen(new InetSocketAddress("127.0.0.1", 0));
+            localUrl = "http://127.0.0.1:" + port;
+        }
+        return localUrl;
+    }
+
+    private int listen(InetSocketAddress address) throws IOException {
+        HttpServer server = HttpServer.create(address, 0);
+        server.createContext("/api/", this::handleApi);
+        server.createContext("/", this::handleStatic);
+        server.setExecutor(Executors.newFixedThreadPool(8));
+        server.start();
+        return server.getAddress().getPort();
+    }
+
     void start(int port) {
         try {
-            HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
-            server.createContext("/api/", this::handleApi);
-            server.createContext("/", this::handleStatic);
-            server.setExecutor(Executors.newFixedThreadPool(8));
-            server.start();
+            listen(new InetSocketAddress(port));
             String address = "http://localhost:" + port;
             System.out.println("图书管理系统 Web 版已启动：" + address);
             if (Boolean.getBoolean("library.openBrowser")) {
@@ -102,8 +118,14 @@ public final class WebServer {
         try {
             switch (path) {
                 case "/api/login" -> login(ex);
+                case "/api/password" -> changePassword(ex);
                 case "/api/logout" -> logout(ex);
                 case "/api/me" -> me(ex);
+                case "/api/revision" -> {
+                    if (requireLogin(ex) != null) {
+                        send(ex, 200, Json.obj("ok", true, "revision", DBUtil.revision()));
+                    }
+                }
                 case "/api/dashboard" -> dashboard(ex);
                 case "/api/books" -> books(ex);
                 case "/api/categories" -> categories(ex);
@@ -142,10 +164,24 @@ public final class WebServer {
         String token = UUID.randomUUID().toString().replace("-", "");
         String readerNo = user instanceof Reader r ? r.getReaderNo() : null;
         sessions.put(token, new Session(user.getUserId(), user.getRole(), user.getRealName(),
-                readerNo, System.currentTimeMillis() + 30 * 60 * 1000L));
+                readerNo, user.getSalt(), System.currentTimeMillis() + 30 * 60 * 1000L));
         ex.getResponseHeaders().add("Set-Cookie",
                 "LIB_TOKEN=" + token + "; Path=/; HttpOnly; Max-Age=1800; SameSite=Lax");
         send(ex, 200, Json.obj("ok", true, "token", Json.str(token), "user", userJson(user)));
+    }
+
+    private void changePassword(HttpExchange ex) throws IOException {
+        if (!"POST".equals(ex.getRequestMethod())) {
+            send(ex, 405, err("请用 POST"));
+            return;
+        }
+        Session current = requireLogin(ex);
+        if (current == null) return;
+        var body = Json.parse(readBody(ex));
+        userService.changePassword(current.userId(), Json.getStr(body, "oldPassword", ""),
+                Json.getStr(body, "newPassword", ""), Json.getStr(body, "confirmPassword", ""));
+        sessions.values().removeIf(session -> session.userId() == current.userId());
+        logout(ex);
     }
 
     private void logout(HttpExchange ex) throws IOException {
@@ -180,7 +216,9 @@ public final class WebServer {
         if (s == null) {
             return null;
         }
-        if (s.expireAt() < System.currentTimeMillis()) {
+        User current = userService.findById(s.userId());
+        if (s.expireAt() < System.currentTimeMillis() || current == null || !current.isEnabled()
+                || !s.salt().equals(current.getSalt())) {
             sessions.remove(token);
             return null;
         }
@@ -233,7 +271,7 @@ public final class WebServer {
         List<BorrowRecord> active = borrowService.listActive();
         List<BorrowRecord> overdue = borrowService.listOverdue();
         List<String> recent = new ArrayList<>();
-        for (int i = 0; i < Math.min(6, active.size()); i++) {
+        for (int i = 0; i < Math.min(10, active.size()); i++) {
             recent.add(recordJson(active.get(i)));
         }
         List<String> overdueJson = new ArrayList<>();
@@ -262,7 +300,7 @@ public final class WebServer {
             return;
         }
         List<String> rank = new ArrayList<>();
-        for (Map<String, Object> m : borrowService.rank(10)) {
+        for (Map<String, Object> m : borrowService.rank(6)) {
             rank.add(Json.obj("bookId", m.get("book_id"), "title", Json.str(String.valueOf(m.get("title"))),
                     "count", Json.num(m.get("cnt"))));
         }
@@ -301,6 +339,7 @@ public final class WebServer {
         }
         q.setFuzzy(!"0".equals(qs.get("fuzzy")) && !"false".equalsIgnoreCase(qs.get("fuzzy")));
         q.setOnlyAvailable("1".equals(qs.get("onlyAvailable")));
+        q.setOnlyBorrowedOut("1".equals(qs.get("onlyBorrowedOut")));
         q.setPage(parseInt(qs.get("page"), 1));
         q.setPageSize(Math.min(40, parseInt(qs.get("size"), 8)));
         String sort = qs.get("sort");
@@ -397,7 +436,7 @@ public final class WebServer {
         }
         String scope = query(ex).getOrDefault("scope", "active");
         List<BorrowRecord> list;
-        if ("mine".equals(scope)) {
+        if (!"ADMIN".equals(s.role()) || "mine".equals(scope)) {
             list = borrowService.listByUser(s.userId(), false);
         } else if ("overdue".equals(scope)) {
             list = borrowService.listOverdue();
@@ -448,21 +487,27 @@ public final class WebServer {
         send(ex, 200, Json.obj("ok", true, "record", recordJson(r)));
     }
 
-    private void doReturn(HttpExchange ex) throws IOException {
-        if (requireAdmin(ex) == null) {
-            return;
+    private long permittedLoan(HttpExchange ex, Session current) throws IOException {
+        if (!"POST".equals(ex.getRequestMethod())) throw new BizException("请用 POST");
+        long id = Json.getInt(Json.parse(readBody(ex)), "recordId", 0);
+        if (!"ADMIN".equals(current.role()) && borrowService.listByUser(current.userId(), true)
+                .stream().noneMatch(record -> record.getRecordId() == id)) {
+            throw new BizException("只能操作本人在借的记录");
         }
-        Map<String, Object> m = Json.parse(readBody(ex));
-        BigDecimal fine = borrowService.returnBook(Json.getInt(m, "recordId", 0));
+        return id;
+    }
+
+    private void doReturn(HttpExchange ex) throws IOException {
+        Session current = requireLogin(ex);
+        if (current == null) return;
+        BigDecimal fine = borrowService.returnBook(permittedLoan(ex, current));
         send(ex, 200, Json.obj("ok", true, "fine", Json.num(fine)));
     }
 
     private void doRenew(HttpExchange ex) throws IOException {
-        if (requireAdmin(ex) == null) {
-            return;
-        }
-        Map<String, Object> m = Json.parse(readBody(ex));
-        LocalDate due = borrowService.renew(Json.getInt(m, "recordId", 0));
+        Session current = requireLogin(ex);
+        if (current == null) return;
+        LocalDate due = borrowService.renew(permittedLoan(ex, current));
         send(ex, 200, Json.obj("ok", true, "dueDate", Json.date(due)));
     }
 
@@ -500,6 +545,7 @@ public final class WebServer {
                     "roleLabel", Json.str(u.roleLabel()),
                     "readerNo", Json.str(u instanceof Reader r ? r.getReaderNo() : ""),
                     "phone", Json.str(u.getPhone()),
+                    "borrowDays", u.getBorrowDays(),
                     "maxBorrow", u.getMaxBorrow(),
                     "status", u.getStatus()));
         }
@@ -521,6 +567,10 @@ public final class WebServer {
             u.setRealName(Json.getStr(m, "name", u.getRealName()));
             u.setPhone(Json.getStr(m, "phone", u.getPhone()));
             u.setMaxBorrow(Json.getInt(m, "maxBorrow", u.getMaxBorrow()));
+            if (u instanceof Reader reader) {
+                reader.setBorrowDays(Json.getInt(m, "borrowDays", reader.getBorrowDays()));
+                if (reader.getBorrowDays() < 1) throw new BizException("可借天数必须为正数");
+            }
             userService.updateProfile(u);
         } else {
             Reader r = new Reader();
@@ -529,19 +579,21 @@ public final class WebServer {
             r.setReaderNo(Json.getStr(m, "readerNo", "").trim());
             r.setPhone(Json.getStr(m, "phone", ""));
             r.setMaxBorrow(Json.getInt(m, "maxBorrow", 5));
-            r.setBorrowDays(30);
+            r.setBorrowDays(Json.getInt(m, "borrowDays", 30));
+            if (r.getBorrowDays() < 1) throw new BizException("可借天数必须为正数");
             r.setStatus(1);
-            userService.register(r, Json.getStr(m, "password", "123456"));
+            userService.register(r, Json.getStr(m, "password", ""), Json.getStr(m, "confirmPassword", ""));
         }
         send(ex, 200, Json.obj("ok", true));
     }
 
     private void toggleReader(HttpExchange ex) throws IOException {
-        if (requireAdmin(ex) == null) {
-            return;
-        }
+        Session current = requireAdmin(ex);
+        if (current == null) return;
         Map<String, Object> m = Json.parse(readBody(ex));
-        userService.toggleStatus(Json.getInt(m, "userId", 0), Json.getBool(m, "enabled"));
+        int target = Json.getInt(m, "userId", 0);
+        if (target == current.userId()) throw new BizException("不能停用当前登录的账号");
+        userService.toggleStatus(target, Json.getBool(m, "enabled"));
         send(ex, 200, Json.obj("ok", true));
     }
 

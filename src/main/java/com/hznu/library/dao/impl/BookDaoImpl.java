@@ -187,11 +187,12 @@ public class BookDaoImpl extends AbstractDao<Book> implements BookDao {
     public int update(Book b) {
         String sql = "UPDATE t_book SET isbn=?, title=?, author=?, publisher=?, category_id=?, "
                 + "price=?, total_count=?, available_count=?, publish_date=?, synopsis=?, "
-                + "call_number=?, shelf=?, book_language=?, page_count=?, cover=? WHERE book_id=?";
+                + "call_number=?, shelf=?, book_language=?, page_count=?, cover=? WHERE book_id=? AND total_count-available_count=?";
         return execute(sql, b.getIsbn(), b.getTitle(), b.getAuthor(), b.getPublisher(),
                 b.getCategoryId(), b.getPrice() == null ? BigDecimal.ZERO : b.getPrice(),
                 b.getTotalCount(), b.getAvailableCount(), blankToNull(b.getPublishDate()),
-                b.getSynopsis(), b.getCallNumber(), b.getShelf(), b.getLanguage(), b.getPages(), b.getCover(), b.getBookId());
+                b.getSynopsis(), b.getCallNumber(), b.getShelf(), b.getLanguage(), b.getPages(), b.getCover(), b.getBookId(),
+                b.getTotalCount() - b.getAvailableCount());
     }
 
     private String blankToNull(String s) {

@@ -32,12 +32,12 @@ public class BorrowService {
 
     /**
      * 借书。顺序很关键：先校验 → 扣库存 → 写记录 → 提交。
-     * 扣库存是唯一可能因并发失败的操作，放在写记录之前，失败时还没有脏数据。
+     * 先锁定读者行，再校验额度与重复借阅，避免两个客户端同时通过校验。
      */
     public BorrowRecord borrow(int userId, int bookId) {
         DBUtil.begin();
         try {
-            User user = userDao.findById(userId);
+            User user = userDao.lockForBorrow(userId);
             if (user == null) {
                 throw new BizException("读者不存在");
             }
@@ -77,7 +77,7 @@ public class BorrowService {
     public BigDecimal returnBook(long recordId) {
         DBUtil.begin();
         try {
-            BorrowRecord record = recordDao.findByRecordId(recordId);
+            BorrowRecord record = recordDao.lockForReturn(recordId);
             if (record == null) {
                 throw new BizException("借阅记录不存在");
             }
@@ -121,10 +121,11 @@ public class BorrowService {
         if (record.getRenewCount() >= 1) {
             throw new BizException("每册只能续借一次");
         }
-        record.setRenewCount(record.getRenewCount() + 1);
-        record.setDueDate(record.getDueDate().plusDays(15));
-        recordDao.update(record);
-        return record.getDueDate();
+        LocalDate due = record.getDueDate().plusDays(15);
+        if (recordDao.extendLoan(recordId, due) != 1) {
+            throw new BizException("借阅状态已变更，请刷新后重试");
+        }
+        return due;
     }
 
     public List<BorrowRecord> listActive() {

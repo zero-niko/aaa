@@ -11,7 +11,7 @@
 <!-- 登录 -->
 <section id="login" class="login">
   <div class="login-brand">
-    <div class="brand-mark">图</div>
+    <div class="brand-mark" aria-hidden="true"></div>
     <h1>图书管理系统</h1>
     <p class="brand-en">LIBRARY MANAGEMENT SYSTEM</p>
     <p class="brand-desc">馆藏 · 借阅 · 读者 · 统计，一处管理</p>
@@ -34,7 +34,7 @@
 <!-- 主界面 -->
 <div id="app" class="app hidden">
   <aside class="sidebar">
-    <div class="side-brand"><span class="brand-mark small">图</span><span>图书管理</span></div>
+    <div class="side-brand"><span class="brand-mark small" aria-hidden="true"></span><span>图书管理系统</span></div>
     <nav class="nav">
       <button class="nav-item" data-page="dashboard">
         <svg viewBox="0 0 16 16"><rect x="1" y="1" width="6" height="6" rx="1"/><rect x="9" y="1" width="6" height="6" rx="1"/><rect x="1" y="9" width="6" height="6" rx="1"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
@@ -72,6 +72,7 @@
       <div class="user-chip">
         <span id="userName">—</span>
         <span id="userRole" class="badge"></span>
+        <button type="button" class="btn" id="changePassword">修改密码</button>
       </div>
     </header>
     <main id="content" class="content"></main>

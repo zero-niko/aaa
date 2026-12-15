@@ -1,6 +1,9 @@
 package com.hznu.library.ui.swing;
 
 import com.hznu.library.entity.User;
+import com.hznu.library.util.DBUtil;
+import com.hznu.library.web.WebServer;
+import com.hznu.library.service.UserService;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
@@ -60,6 +63,63 @@ public class MainFrame extends JFrame {
         buildPages();
         setContentPane(buildRoot());
         select(0);
+        watchChanges();
+    }
+
+    private void watchChanges() {
+        Timer timer = new Timer(3000, null);
+        addWindowListener(new java.awt.event.WindowAdapter() {
+            @Override public void windowClosed(java.awt.event.WindowEvent e) { timer.stop(); }
+        });
+        timer.addActionListener(new java.awt.event.ActionListener() {
+            private long seen = -1;
+            private boolean checking;
+
+            @Override public void actionPerformed(java.awt.event.ActionEvent e) {
+                if (!isDisplayable()) { timer.stop(); return; }
+                if (checking || !isShowing() || !isEnabled()) return;
+                for (Window owned : getOwnedWindows()) if (owned.isShowing()) return;
+                checking = true;
+                new SwingWorker<Long, Void>() {
+                    @Override protected Long doInBackground() { return DBUtil.revision(); }
+                    @Override protected void done() {
+                        checking = false;
+                        if (!isDisplayable()) return;
+                        try {
+                            long version = get();
+                            if (version == seen) return;
+                            for (Window owned : getOwnedWindows()) if (owned.isShowing()) return;
+                            User latest = new UserService().findById(session.getUserId());
+                            if (latest == null || !latest.isEnabled() || !session.getSalt().equals(latest.getSalt())) {
+                                timer.stop();
+                                dispose();
+                                new LoginFrame().setVisible(true);
+                                return;
+                            }
+                            refreshCurrent();
+                            seen = version;
+                        } catch (Exception ex) {
+                            status().err("数据同步暂时不可用，将自动重试");
+                        }
+                    }
+                }.execute();
+            }
+        });
+        timer.start();
+    }
+
+    private void openWeb() {
+        try {
+            String address = WebServer.desktopUrl();
+            try {
+                Desktop.getDesktop().browse(java.net.URI.create(address));
+            } catch (Exception ex) {
+                JOptionPane.showMessageDialog(this, "请用浏览器打开 " + address);
+            }
+            status().ok("本机网页版已启动 · " + address);
+        } catch (java.io.IOException ex) {
+            status().err("无法启动本机网页服务：" + ex.getMessage());
+        }
     }
 
     public User session() {
@@ -231,6 +291,10 @@ public class MainFrame extends JFrame {
         } else {
             right.add(userLabel);
         }
+        Widgets.Btn web = new Widgets.Btn("打开网页版", false, null);
+        web.setPreferredSize(new Dimension(100, 32));
+        web.addActionListener(e -> openWeb());
+        right.add(web);
         Widgets.Btn pwdBtn = new Widgets.Btn("修改密码", false, null);
         pwdBtn.setPreferredSize(new Dimension(88, 32));
         pwdBtn.addActionListener(e -> new PasswordDialog(this, session).setVisible(true));

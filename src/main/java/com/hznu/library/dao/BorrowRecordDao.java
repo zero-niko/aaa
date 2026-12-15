@@ -11,7 +11,11 @@ import java.util.Map;
  */
 public interface BorrowRecordDao extends BaseDao<BorrowRecord> {
 
-    /** 按记录号查询（BIGINT 主键，与 BaseDao 的 int 版并存） */
+    /** 归还前在事务内锁定该条借阅，避免两个客户端同时回加库存。 */
+    BorrowRecord lockForReturn(long recordId);
+
+    int extendLoan(long recordId, java.time.LocalDate dueDate);
+
     BorrowRecord findByRecordId(long recordId);
 
     /** 某人的借阅记录，onlyActive 为 true 时只返回借阅中与逾期 */

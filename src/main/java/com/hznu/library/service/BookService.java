@@ -96,7 +96,9 @@ public class BookService {
             throw new BizException("已有 " + borrowed + " 册在借，总册数不能小于该值");
         }
         book.setAvailableCount(newTotal - borrowed);
-        bookDao.update(book);
+        if (bookDao.update(book) != 1) {
+            throw new BizException("馆藏状态已变更，请刷新后重试");
+        }
     }
 
     /** 删除：有借阅历史则拒绝，外键 RESTRICT 兜底 */

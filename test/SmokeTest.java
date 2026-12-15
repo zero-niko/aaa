@@ -204,6 +204,39 @@ public class SmokeTest {
         check("分类下拉有数据", !bookService.categories().isEmpty());
 
         System.out.println();
+        System.out.println("=== 双端同步 ===");
+        var secondClient = new BookService();
+        var revision = DBUtil.revision();
+        Book synced = new Book("9780000000002", "同步测试", "测试", "测试", 1, BigDecimal.ONE, 2);
+        bookService.addBook(synced);
+        check("写入后数据版本改变", DBUtil.revision() != revision);
+        check("另一端能读到新书", secondClient.findById(synced.getBookId()) != null);
+        revision = DBUtil.revision();
+        check("只读查询不触发刷新", secondClient.count(new BookQuery()) > 0 && revision == DBUtil.revision());
+        secondClient.deleteBook(synced.getBookId());
+        check("另一端删除后同步消失", bookService.findById(synced.getBookId()) == null);
+
+        System.out.println("=== 10. 修改与确认密码 ===");
+        int uid = reader.getUserId();
+        expectFail("当前密码错误", () -> userService.changePassword(uid, "wrong", "abcdef", "abcdef"));
+        expectFail("未填写确认密码", () -> userService.changePassword(uid, "123456", "abcdef", ""));
+        expectFail("确认密码不一致", () -> userService.changePassword(uid, "123456", "abcdef", "abcdeF"));
+        expectFail("密码过短", () -> userService.changePassword(uid, "123456", "123", "123"));
+        expectFail("新旧密码相同", () -> userService.changePassword(uid, "123456", "123456", "123456"));
+        check("失败后原密码仍有效", userService.login("R001", "123456").getUserId() == uid);
+        userService.changePassword(uid, "123456", "abcdef", "abcdef");
+        expectFail("修改后旧密码失效", () -> userService.login("R001", "123456"));
+        check("读者可用新密码登录", userService.login("R001", "abcdef").getUserId() == uid);
+        userService.changePassword(admin.getUserId(), "123456", "abc123", "abc123");
+        check("管理员可用新密码登录", "ADMIN".equals(userService.login("admin", "abc123").getRole()));
+        Reader fresh = new Reader();
+        fresh.setUsername("R999");
+        fresh.setReaderNo("R999");
+        fresh.setRealName("测试读者");
+        expectFail("初始密码确认错误", () -> userService.register(fresh, "654321", "123456"));
+        userService.register(fresh, "654321", "654321");
+        check("确认初始密码后成功创建读者", userService.login("R999", "654321").getUserId() == fresh.getUserId());
+
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
         if (failed > 0) {
             System.exit(1);

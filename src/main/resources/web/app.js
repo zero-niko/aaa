@@ -9,7 +9,7 @@ const state = {
   user: null,
   page: '',
   categories: [],
-  bookQuery: { keyword: '', fuzzy: true, categoryId: 0, onlyAvailable: false, page: 1, size: 8 },
+  bookQuery: { keyword: '', fuzzy: true, categoryId: 0, availability: "all", page: 1, size: 10 },
   bookTotal: 0,
   readerQuery: { keyword: '', role: '', status: '' },
   readerRows: [],
@@ -66,6 +66,7 @@ async function post(path, body) {
 /* ------------------------------ 登录 ------------------------------ */
 
 function showLogin() {
+  closeModal();
   state.user = null;
   $('#app').classList.add('hidden');
   $('#login').classList.remove('hidden');
@@ -75,7 +76,9 @@ function showLogin() {
 }
 
 function showApp(user) {
+  $('#password').value = '';
   state.user = user;
+  seenRevision = null;
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
   $('#userName').textContent = user.name;
@@ -117,6 +120,38 @@ $$('.nav-item').forEach(btn => {
   btn.addEventListener('click', () => go(btn.dataset.page));
 });
 
+// 有编辑框或未提交的输入时延后刷新，避免覆盖用户操作。
+let seenRevision = null;
+let syncing = false;
+function editing() {
+  return !$('#modal').classList.contains('hidden') || $('#content').contains(document.activeElement)
+      && document.activeElement.matches('input,select,textarea')
+      || $('#bReader')?.value || $('#bBook')?.value
+      || ($('#kw') && $('#kw').value !== state.bookQuery.keyword)
+      || ($('#rkw') && $('#rkw').value !== state.readerQuery.keyword);
+}
+
+async function syncChanges() {
+  if (!state.user || document.hidden || syncing || editing()) return;
+  syncing = true;
+  try {
+    const {revision} = await api('/api/revision');
+    if (revision === seenRevision || !state.user || editing()) return;
+    const refresh = {dashboard:loadDashboard, books:loadBooks, borrow:loadBorrow,
+      readers:loadReaders, stats:loadStats}[state.page];
+    if (refresh) {
+      await refresh();
+      seenRevision = revision;
+    }
+  } catch (err) {
+    if (state.user) $('#pageSub').textContent = '同步暂时不可用，正在重试';
+  } finally {
+    syncing = false;
+  }
+}
+setInterval(syncChanges, 3000);
+window.addEventListener('focus', syncChanges);
+
 function go(page) {
   const cfg = PAGES[page];
   if (!cfg || (cfg.admin && !isAdmin())) return;
@@ -142,18 +177,19 @@ function go(page) {
 
 async function loadDashboard() {
   const d = await api('/api/dashboard');
+  if (state.page !== 'dashboard' || !state.user) return;
   const week = d.week || [];
   const max = Math.max(1, ...week);
-  const names = ['日', '一', '二', '三', '四', '五', '六'];
-  const today = new Date().getDay();
+  const today = new Date();
   const cols = week.map((v, i) => {
     const h = Math.round(v / max * 150) + 6;
     const hot = i === week.length - 1;
-    const weekday = names[(today - (week.length - 1 - i) + 70) % 7];
+    const date = new Date(today);
+    date.setDate(today.getDate() - (week.length - 1 - i));
     return `<div class="week-col">
       <div class="week-val">${v}</div>
       <div class="week-bar${hot ? ' hot' : ''}" style="height:${h}px"></div>
-      <div class="week-day">周${weekday}</div>
+      <div class="week-day">${hot ? '今天' : (date.getMonth()+1) + '/' + date.getDate()}</div>
     </div>`;
   }).join('');
 
@@ -192,7 +228,7 @@ async function loadDashboard() {
         </div>
       </section>
       <section class="card">
-        <div class="card-head"><h3>近 7 日借阅量</h3><span class="muted">单位：册</span></div>
+        <div class="card-head"><h3>近 7 日借阅量</h3><span class="muted">近七日共 ${week.reduce((a, b) => a + b, 0)} 次</span></div>
         <div class="card-body"><div class="week-chart">${cols}</div></div>
       </section>
     </div>
@@ -238,9 +274,14 @@ async function loadBooks() {
     keyword: q.keyword, fuzzy: q.fuzzy ? '1' : '0', page: q.page, size: q.size,
   });
   if (q.categoryId) params.set('categoryId', q.categoryId);
-  if (q.onlyAvailable) params.set('onlyAvailable', '1');
+  if (q.availability === 'available') params.set('onlyAvailable', '1');
+  if (q.availability === 'out') params.set('onlyBorrowedOut', '1');
   const d = await api('/api/books?' + params);
   if (request !== bookRequest || state.page !== 'books') return;
+  if (q.page > 1 && !d.items.length) {
+    q.page = Math.max(1, Math.ceil(d.total / q.size));
+    return loadBooks();
+  }
   state.bookTotal = d.total;
   renderBooks(d.items || [], d.total, q.page, q.size);
 }
@@ -276,9 +317,11 @@ function renderBooks(items, total, page, size) {
             <input type="checkbox" role="switch" id="fuzzy" ${state.bookQuery.fuzzy ? 'checked' : ''}>模糊匹配
           </label>
           <select id="cat" class="select">${catOptions}</select>
-          <label class="muted" style="display:flex;align-items:center;gap:6px">
-            <input type="checkbox" id="onlyAvail" ${state.bookQuery.onlyAvailable ? 'checked' : ''}> 仅在架
-          </label>
+          <select id="onlyAvail" class="select" aria-label="馆藏状态">
+            <option value="all">全部状态</option>
+            <option value="available" ${state.bookQuery.availability === 'available' ? 'selected' : ''}>仅在架</option>
+            <option value="out" ${state.bookQuery.availability === 'out' ? 'selected' : ''}>仅借完</option>
+          </select>
           <button class="btn primary" id="searchBtn">查询</button>
           <button class="btn" id="resetBtn">重置</button>
         </div>
@@ -299,7 +342,7 @@ function renderBooks(items, total, page, size) {
     state.bookQuery.fuzzy = $('#fuzzy').checked;
     state.bookQuery.keyword = $('#kw').value.trim();
     state.bookQuery.categoryId = Number($('#cat').value);
-    state.bookQuery.onlyAvailable = $('#onlyAvail').checked;
+    state.bookQuery.availability = $('#onlyAvail').value;
     state.bookQuery.page = 1;
     loadBooks().catch(e => toast(e.message, 'error'));
   };
@@ -309,7 +352,7 @@ function renderBooks(items, total, page, size) {
   $('#onlyAvail').onchange = doSearch;
   $('#fuzzy').onchange = doSearch;
   $('#resetBtn').onclick = () => {
-    state.bookQuery = { keyword: '', fuzzy: true, categoryId: 0, onlyAvailable: false, page: 1, size: 8 };
+    state.bookQuery = { keyword: '', fuzzy: true, categoryId: 0, availability: "all", page: 1, size: 10 };
     loadBooks().catch(e => toast(e.message, 'error'));
   };
   if (isAdmin()) {
@@ -356,6 +399,7 @@ function bindPager(cb) {
 async function loadBorrow() {
   const scope = isAdmin() ? 'active' : 'mine';
   const d = await api('/api/borrows?scope=' + scope);
+  if (state.page !== 'borrow' || !state.user) return;
   const items = d.items || [];
   const rows = items.map(r => `
     <tr>
@@ -365,7 +409,7 @@ async function loadBorrow() {
       <td class="num">${esc(r.borrowDate)}</td>
       <td class="num">${esc(r.dueDate)}</td>
       <td>${statusTag(r)}</td>
-      <td>${isAdmin() && r.status !== 1 ? `<button class="btn sm" data-ret="${r.recordId}">归还</button>
+      <td>${r.status !== 1 ? `<button class="btn sm" data-ret="${r.recordId}">归还</button>
         <button class="btn sm" data-renew="${r.recordId}">续借</button>` : ''}</td>
     </tr>`).join('') || `<tr><td colspan="${isAdmin() ? 7 : 6}"><div class="empty">${isAdmin() ? '暂无在借记录' : '你还没有借过书'}</div></td></tr>`;
 
@@ -425,7 +469,8 @@ async function loadBorrow() {
         toast(`${d2.user.name}（${d2.user.readerNo}）还可借 ${d2.user.quota} 本`, 'ok');
       } catch (e) { toast(e.message, 'error'); }
     };
-    $$('[data-ret]').forEach(b => b.onclick = async () => {
+  }
+  $$('[data-ret]').forEach(b => b.onclick = async () => {
       if (!confirm('确认归还？逾期将自动计算罚金。')) return;
       try {
         const r = await post('/api/borrows/return', { recordId: Number(b.dataset.ret) });
@@ -440,7 +485,6 @@ async function loadBorrow() {
         loadBorrow();
       } catch (e) { toast(e.message, 'error'); }
     });
-  }
 }
 
 /* ------------------------------ 读者 ------------------------------ */
@@ -452,6 +496,7 @@ async function loadReaders() {
   if (q.role) params.set('role', q.role);
   if (q.status) params.set('status', q.status);
   const d = await api('/api/readers?' + params);
+  if (state.page !== 'readers' || !state.user) return;
   state.readerRows = d.items || [];
   const rows = state.readerRows.map(u => `
     <tr>
@@ -527,6 +572,7 @@ async function loadReaders() {
 
 async function loadStats() {
   const d = await api('/api/stats');
+  if (state.page !== 'stats' || !state.user) return;
   const rank = d.rank || [];
   const maxRank = Math.max(1, ...rank.map(r => Number(r.count)));
   const rankRows = rank.map((r, i) => `
@@ -536,9 +582,10 @@ async function loadStats() {
       <span class="rank-count">${r.count}</span>
     </div>`).join('') || '<div class="empty">暂无借阅数据</div>';
 
+  const totalLoans = (d.categories || []).reduce((sum, c) => sum + Number(c.count), 0);
   const cats = (d.categories || []).map(c => `
-    <tr><td>${esc(c.name)}</td><td class="num">${c.count}</td></tr>`).join('')
-    || '<tr><td colspan="2"><div class="empty">暂无数据</div></td></tr>';
+    <tr><td>${esc(c.name)}</td><td class="num">${c.count}</td><td>${totalLoans ? (100 * c.count / totalLoans).toFixed(1) : "0.0"}%</td></tr>`).join('')
+    || '<tr><td colspan="3"><div class="empty">暂无数据</div></td></tr>';
 
   const overdue = (d.overdue || []).map(r => `
     <tr>
@@ -552,14 +599,14 @@ async function loadStats() {
   $('#content').innerHTML = `
     <div class="grid-2">
       <section class="card">
-        <div class="card-head"><h3>借阅排行</h3><span class="muted">按累计借阅次数</span></div>
+        <div class="card-head"><h3>图书借阅排行 TOP 6</h3><span class="muted">按累计借阅次数</span></div>
         <div class="card-body">${rankRows}</div>
       </section>
       <section class="card">
         <div class="card-head"><h3>分类借阅占比</h3><span class="muted">按分类汇总</span></div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>分类</th><th>借阅次数</th></tr></thead>
+            <thead><tr><th>分类</th><th>借阅次数</th><th>占比</th></tr></thead>
             <tbody>${cats}</tbody>
           </table>
         </div>
@@ -720,16 +767,72 @@ async function bookModal(book) {
   };
 }
 
+function passwordFields(label) {
+  return `<div class="field full"><label for="newPassword">${label}</label>
+      <input id="newPassword" class="input" autocomplete="new-password" type="password" required minlength="6" placeholder="至少 6 位"></div>
+    <div class="field full"><label for="confirmPassword">确认${label}</label>
+      <input id="confirmPassword" class="input" autocomplete="new-password" type="password" required placeholder="再次输入${label}"></div>`;
+}
+
+function passwordError() {
+  const password = $('#newPassword').value;
+  if (!password.trim() || password.length < 6) return '密码至少 6 位，且不能全为空白';
+  if (!$('#confirmPassword').value) return '请再次输入密码进行确认';
+  if (password !== $('#confirmPassword').value) return '两次输入的密码不一致';
+  return '';
+}
+
+$('#changePassword').onclick = () => {
+  openModal(`
+    <form id="passwordForm" novalidate>
+      <h3>修改密码</h3>
+      <p class="muted">修改成功后，所有网页登录会话将退出，请使用新密码登录。</p>
+      <div class="form-grid">
+        <div class="field full"><label for="oldPassword">当前密码</label>
+          <input class="input" id="oldPassword" type="password" autocomplete="current-password" required></div>
+        ${passwordFields('新密码')}
+      </div>
+      <p id="pwdError" class="login-error" role="alert"></p>
+      <div class="modal-actions">
+        <button class="btn" type="button" data-close>取消</button>
+        <button class="btn primary" type="submit">确认修改</button>
+      </div>
+    </form>`);
+  $('#oldPassword').focus();
+  $('#passwordForm').onsubmit = async event => {
+    event.preventDefault();
+    const oldPassword = $('#oldPassword').value;
+    const newPassword = $('#newPassword').value;
+    const confirmPassword = $('#confirmPassword').value;
+    const error = $('#pwdError');
+    error.textContent = !oldPassword ? '请输入当前密码' : passwordError();
+    if (error.textContent) return;
+    const submit = event.currentTarget.querySelector('[type=submit]');
+    submit.disabled = true;
+    try {
+      await post('/api/password', {oldPassword, newPassword, confirmPassword});
+      showLogin();
+      toast('密码已修改，请使用新密码登录', 'ok');
+    } catch (e) {
+      error.textContent = e.message;
+    } finally {
+      submit.disabled = false;
+    }
+  };
+};
+
 function readerModal(user) {
   const isNew = !user;
   openModal(`
     <h3>${isNew ? '新增读者' : '编辑读者'}</h3>
-    <p class="muted">${isNew ? '默认密码为 123456，登录后可自行修改' : '登录名与读者号创建后不可修改'}</p>
+    <p class="muted">${isNew ? '请设置初始密码并再次输入确认' : '登录名与读者号创建后不可修改'}</p>
     <div class="form-grid">
       <div class="field"><label>登录名</label><input id="uName" class="input" value="${user ? esc(user.username) : ''}" ${isNew ? '' : 'disabled'}></div>
       <div class="field"><label>姓名</label><input id="uReal" class="input" value="${user ? esc(user.name) : ''}"></div>
       <div class="field"><label>读者号</label><input id="uNo" class="input" value="${user ? esc(user.readerNo) : ''}" ${isNew ? '' : 'disabled'}></div>
       <div class="field"><label>手机</label><input id="uPhone" class="input" value="${user ? esc(user.phone) : ''}"></div>
+      ${isNew ? passwordFields('初始密码') : ''}
+      ${isNew || user.role === 'READER' ? `<div class="field"><label>可借天数</label><input id="uDays" class="input" type="number" min="1" value="${user ? user.borrowDays : 30}"></div>` : ''}
       <div class="field"><label>可借上限</label><input id="uMax" class="input" type="number" min="1" value="${user ? user.maxBorrow : 5}"></div>
     </div>
     <div class="modal-actions">
@@ -744,10 +847,12 @@ function readerModal(user) {
       readerNo: $('#uNo').value.trim(),
       phone: $('#uPhone').value.trim(),
       maxBorrow: Number($('#uMax').value),
-      password: '123456',
+      borrowDays: Number($('#uDays')?.value || 30),
+      ...(isNew ? {password: $('#newPassword').value, confirmPassword: $('#confirmPassword').value} : {}),
     };
     if (!body.name) return toast('姓名必填', 'error');
     if (isNew && (!body.username || !body.readerNo)) return toast('登录名与读者号必填', 'error');
+    if (isNew && passwordError()) return toast(passwordError(), 'error');
     try {
       await post('/api/readers/save', body);
       closeModal();

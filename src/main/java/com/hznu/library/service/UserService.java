@@ -36,13 +36,11 @@ public class UserService {
     }
 
     /** 注册读者：查重 → 生成盐 → 加密 → 落库 */
-    public void register(Reader reader, String rawPassword) {
+    public void register(Reader reader, String rawPassword, String confirmation) {
         if (reader.getUsername() == null || reader.getUsername().isBlank()) {
             throw new BizException("登录名不能为空");
         }
-        if (rawPassword == null || rawPassword.length() < 6) {
-            throw new BizException("密码至少 6 位");
-        }
+        validatePassword(rawPassword, confirmation);
         if (userDao.findByUsername(reader.getUsername().trim()) != null) {
             throw new BizException("登录名已存在：" + reader.getUsername());
         }
@@ -76,19 +74,31 @@ public class UserService {
         return userDao.search(keyword, role, status);
     }
 
-    public void changePassword(int userId, String oldPassword, String newPassword) {
+    private static void validatePassword(String password, String confirmation) {
+        if (password == null || password.isBlank() || password.length() < 6) {
+            throw new BizException("密码至少 6 位，且不能全为空白");
+        }
+        if (confirmation == null || confirmation.isEmpty()) {
+            throw new BizException("请再次输入密码进行确认");
+        }
+        if (!password.equals(confirmation)) {
+            throw new BizException("两次输入的密码不一致");
+        }
+    }
+
+    public void changePassword(int userId, String oldPassword, String newPassword, String confirmation) {
+        if (oldPassword == null || oldPassword.isEmpty()) throw new BizException("请输入当前密码");
+        validatePassword(newPassword, confirmation);
         User user = userDao.findById(userId);
-        if (user == null) {
-            throw new BizException("用户不存在");
-        }
+        if (user == null || !user.isEnabled()) throw new BizException("账号不存在或已停用");
         if (!PasswordUtil.verify(oldPassword, user.getSalt(), user.getPassword())) {
-            throw new BizException("原密码不正确");
+            throw new BizException("当前密码不正确");
         }
-        if (newPassword == null || newPassword.length() < 6) {
-            throw new BizException("新密码至少 6 位");
-        }
+        if (oldPassword.equals(newPassword)) throw new BizException("新密码不能与当前密码相同");
         String salt = PasswordUtil.randomSalt();
-        userDao.updatePassword(userId, PasswordUtil.hash(newPassword, salt), salt);
+        if (userDao.updatePassword(userId, PasswordUtil.hash(newPassword, salt), salt, user.getSalt()) != 1) {
+            throw new BizException("账号信息已变更，请重新登录");
+        }
     }
 
     public void toggleStatus(int userId, boolean enabled) {
