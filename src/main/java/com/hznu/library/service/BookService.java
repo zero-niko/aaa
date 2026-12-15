@@ -26,6 +26,19 @@ public class BookService {
         return bookDao.search(query);
     }
 
+    /** 只有唯一的匹配结果或准确的 ISBN 才能直接借出。 */
+    public Book resolveForLoan(String input) {
+        if (input == null || input.isBlank()) return null;
+        String code = input.strip();
+        List<Book> matches = search(new BookQuery(code).setPageSize(2));
+        if (matches.isEmpty()) return null;
+        if (matches.size() == 1) return matches.get(0);
+        for (Book book : matches) {
+            if (code.equalsIgnoreCase(book.getIsbn())) return book;
+        }
+        throw new BizException("匹配到多本图书，请输入完整 ISBN 或更具体的书名");
+    }
+
     public int count(BookQuery query) {
         return bookDao.count(query);
     }
@@ -110,6 +123,10 @@ public class BookService {
         }
     }
 
+    private static void checkLength(String value, int max, String label) {
+        if (value != null && value.length() > max) throw new BizException(label + "不能超过 " + max + " 字");
+    }
+
     private void validate(Book book) {
         if (book == null) {
             throw new BizException("图书信息不能为空");
@@ -122,6 +139,13 @@ public class BookService {
         }
         if (book.getIsbn().length() > 20) {
             throw new BizException("ISBN 不能超过 20 位");
+        }
+        checkLength(book.getSynopsis(), 2000, "内容简介");
+        checkLength(book.getCallNumber(), 64, "索书号");
+        checkLength(book.getShelf(), 100, "馆藏位置");
+        checkLength(book.getLanguage(), 32, "语种");
+        if (book.getPages() != null && book.getPages() < 1) {
+            throw new BizException("页数应为正整数");
         }
         if (book.getTitle().length() > 100) {
             throw new BizException("书名不能超过 100 字");

@@ -75,17 +75,17 @@ public final class DBUtil {
     /** 嵌入式数据库首次启动时建表并灌初始数据；MySQL 由用户执行 sql/ 下的脚本 */
     private static void initEmbeddedSchema() {
         try (Connection conn = DriverManager.getConnection(url, username, password)) {
-            if (tableExists(conn)) {
-                return;
-            }
-            for (String sql : readScript("schema-h2.sql")) {
-                try (Statement st = conn.createStatement()) {
-                    st.execute(sql);
+            boolean existing = tableExists(conn);
+            if (existing) {
+                try (var rs = conn.getMetaData().getColumns(null, conn.getSchema(), "t_book", "cover")) {
+                    if (rs.next()) return;
                 }
             }
-            for (String sql : readScript("init-h2.sql")) {
-                try (Statement st = conn.createStatement()) {
-                    st.execute(sql);
+            List<String> scripts = existing ? List.of("upgrade-catalog-h2.sql")
+                    : List.of("schema-h2.sql", "init-h2.sql");
+            try (Statement st = conn.createStatement()) {
+                for (String script : scripts) {
+                    for (String sql : readScript(script)) st.execute(sql);
                 }
             }
         } catch (SQLException e) {

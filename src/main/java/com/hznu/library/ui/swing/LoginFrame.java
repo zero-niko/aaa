@@ -40,29 +40,40 @@ public class LoginFrame extends JFrame {
         root.setBackground(Color.WHITE);
 
         /* 左侧品牌区 */
-        JPanel left = new JPanel(new BorderLayout());
+        JPanel left = new JPanel(new BorderLayout()) {
+            @Override protected void paintComponent(Graphics graphics) {
+                super.paintComponent(graphics);
+                Graphics2D g = (Graphics2D) graphics.create();
+                Theme.aa(g);
+                int w = getWidth(), h = getHeight();
+                g.setPaint(new GradientPaint(0, 0, Theme.SIDEBAR, w, h, new Color(0x12534E)));
+                g.fillRect(0, 0, w, h);
+                g.setColor(new Color(139, 227, 193, 44));
+                for (int i = 0; i < 9; i++) {
+                    int radius = 110 + 12 * i;
+                    g.drawOval(w - radius, -radius, radius * 2, radius * 2);
+                }
+                // 书脊沿窗口底边排列，避开登录标题。
+                int[] heights = {75, 100, 90, 60, 82, 104, 96, 74, 64};
+                for (int i = 0; i < heights.length; i++) {
+                    int x = 56 + i * 23, y = h - heights[i];
+                    g.setColor(new Color(150, 232, 204, 32 + 14 * (i % 3)));
+                    g.fillRoundRect(x, y, 19, heights[i] + 6, 5, 5);
+                    g.setColor(new Color(190, 255, 235, 96));
+                    g.drawLine(x + 4, y + 9, x + 14, y + 9);
+                    g.drawLine(x + 4, y + 13, x + 14, y + 13);
+                }
+                g.dispose();
+            }
+        };
         left.setBackground(Theme.SIDEBAR);
         left.setPreferredSize(new Dimension(440, 0));
         JPanel inner = new JPanel();
         inner.setOpaque(false);
         inner.setLayout(new BoxLayout(inner, BoxLayout.Y_AXIS));
-        inner.setBorder(new EmptyBorder(0, 56, 0, 40));
+        inner.setBorder(new EmptyBorder(0, 56, 0, 46));
 
-        JLabel mark = new JLabel("图", SwingConstants.CENTER) {
-            @Override
-            protected void paintComponent(Graphics g0) {
-                Graphics2D g = (Graphics2D) g0.create();
-                Theme.aa(g);
-                g.setColor(Theme.PRIMARY);
-                g.fillRoundRect(0, 0, getWidth(), getHeight(), 10, 10);
-                g.dispose();
-                super.paintComponent(g0);
-            }
-        };
-        mark.setForeground(Color.WHITE);
-        mark.setFont(Theme.font(20, Font.BOLD));
-        mark.setPreferredSize(new Dimension(44, 44));
-        mark.setMaximumSize(new Dimension(44, 44));
+        JLabel mark = Widgets.logo(48);
         mark.setAlignmentX(Component.LEFT_ALIGNMENT);
 
         JLabel t1 = new JLabel("图书管理系统");
@@ -72,12 +83,12 @@ public class LoginFrame extends JFrame {
 
         JLabel t2 = new JLabel("LIBRARY MANAGEMENT SYSTEM");
         t2.setFont(Theme.font(10.5f, Font.PLAIN));
-        t2.setForeground(new Color(0x7F8CA6));
+        t2.setForeground(new Color(0x96BAB7));
         t2.setAlignmentX(Component.LEFT_ALIGNMENT);
 
         JLabel t3 = new JLabel("馆藏 · 借阅 · 读者 · 统计，一处管理");
         t3.setFont(Theme.font(13, Font.PLAIN));
-        t3.setForeground(new Color(0xB9C4D6));
+        t3.setForeground(new Color(0xB4CFCE));
         t3.setAlignmentX(Component.LEFT_ALIGNMENT);
 
         inner.add(Box.createVerticalGlue());
@@ -109,12 +120,15 @@ public class LoginFrame extends JFrame {
         sub.setForeground(Theme.MUTED);
         sub.setAlignmentX(Component.LEFT_ALIGNMENT);
 
+        usernameField.setAlignmentX(Component.LEFT_ALIGNMENT);
+        passwordField.setAlignmentX(Component.LEFT_ALIGNMENT);
         usernameField.setMaximumSize(new Dimension(340, 42));
         usernameField.setPreferredSize(new Dimension(340, 42));
         passwordField.setMaximumSize(new Dimension(340, 42));
         passwordField.setPreferredSize(new Dimension(340, 42));
 
         Widgets.Btn loginBtn = new Widgets.Btn("登 录", true, Theme.PRIMARY);
+        loginBtn.setAlignmentX(Component.LEFT_ALIGNMENT);
         loginBtn.setMaximumSize(new Dimension(340, 42));
         loginBtn.setPreferredSize(new Dimension(340, 42));
         loginBtn.addActionListener(this::doLogin);

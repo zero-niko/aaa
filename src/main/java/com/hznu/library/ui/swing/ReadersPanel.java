@@ -56,10 +56,6 @@ public class ReadersPanel extends JPanel implements MainFrame.Refreshable {
     }
 
     private JPanel buildFilterBar() {
-        Widgets.Card bar = new Widgets.Card(new BorderLayout());
-        bar.setPreferredSize(new Dimension(0, 62));
-        bar.setBorder(new EmptyBorder(14, 16, 14, 16));
-
         JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
         left.setOpaque(false);
         keywordField.setPreferredSize(new Dimension(200, 34));
@@ -82,7 +78,7 @@ public class ReadersPanel extends JPanel implements MainFrame.Refreshable {
             load();
         });
         left.add(reset);
-        bar.add(left, BorderLayout.WEST);
+
 
         JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
         right.setOpaque(false);
@@ -93,8 +89,7 @@ public class ReadersPanel extends JPanel implements MainFrame.Refreshable {
         toggle.addActionListener(e -> toggleStatus());
         right.add(add);
         right.add(toggle);
-        bar.add(right, BorderLayout.EAST);
-        return bar;
+        return Widgets.toolbar(left, right);
     }
 
     @Override

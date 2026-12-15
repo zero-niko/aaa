@@ -4,6 +4,11 @@ import com.hznu.library.entity.Book;
 import com.hznu.library.entity.Category;
 import com.hznu.library.exception.BizException;
 import com.hznu.library.service.BookService;
+import com.hznu.library.util.BookCovers;
+import com.hznu.library.exception.DataAccessException;
+import javax.swing.filechooser.FileNameExtensionFilter;
+import java.io.IOException;
+import java.nio.file.Files;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
@@ -31,6 +36,13 @@ public class BookEditDialog extends JDialog {
     private final Widgets.Field dateField = new Widgets.Field("YYYY-MM-DD，可空", 20);
     private final JLabel errorLabel = new JLabel(" ");
 
+    private final Widgets.Field callField = new Widgets.Field("如 TP312 / 01", 16);
+    private final Widgets.Field shelfField = new Widgets.Field("馆区、楼层或书架", 16);
+    private final Widgets.Field languageField = new Widgets.Field("如 中文", 16);
+    private final Widgets.Field pagesField = new Widgets.Field("可留空", 16);
+    private final JTextArea synopsis = new JTextArea(4, 24);
+    private final JLabel preview = new JLabel();
+    private byte[] cover;
     private boolean saved;
 
     public BookEditDialog(Frame owner, Book book, List<Category> categories) {
@@ -44,13 +56,22 @@ public class BookEditDialog extends JDialog {
         }
         categorySelect = new Widgets.Select(items.length == 0 ? new String[]{"未分类"} : items);
 
+        if (book != null) {
+            callField.setText(book.getCallNumber());
+            shelfField.setText(book.getShelf());
+            languageField.setText(book.getLanguage());
+            pagesField.setText(book.getPages() == null ? "" : book.getPages().toString());
+            synopsis.setText(book.getSynopsis());
+            synopsis.setCaretPosition(0);
+            cover = book.getCover();
+        }
         setContentPane(buildContent());
         pack();
         Rectangle screen = getGraphicsConfiguration().getBounds();
         Insets bars = Toolkit.getDefaultToolkit().getScreenInsets(getGraphicsConfiguration());
         int available = screen.height - bars.top - bars.bottom - 16;
-        setSize(440, Math.min(getHeight(), available));
-        setMinimumSize(new Dimension(360, Math.min(360, available)));
+        setSize(Math.min(792, screen.width), Math.min(getHeight(), available));
+        setMinimumSize(new Dimension(Math.min(660, screen.width), Math.min(450, available)));
         setLocationRelativeTo(owner);
 
         if (book != null) {
@@ -72,6 +93,63 @@ public class BookEditDialog extends JDialog {
         } else {
             totalField.setText("1");
         }
+        refreshCover();
+        var listener = new java.awt.event.FocusAdapter() {
+            @Override public void focusLost(java.awt.event.FocusEvent event) {
+                if (cover == null) refreshCover();
+            }
+        };
+        titleField.addFocusListener(listener);
+        authorField.addFocusListener(listener);
+    }
+
+    private void refreshCover() {
+        Book sample = new Book();
+        sample.setBookId(origin == null ? 1 : origin.getBookId());
+        sample.setTitle(titleField.getText().trim());
+        sample.setAuthor(authorField.getText().trim());
+        sample.setCover(cover);
+        preview.setIcon(new ImageIcon(BookCovers.preview(sample, 140, 196)));
+    }
+
+    private void chooseCover() {
+        JFileChooser files = new JFileChooser();
+        files.setDialogTitle("选择图书封面");
+        files.setFileFilter(new FileNameExtensionFilter("JPG 或 PNG 图片", "jpg", "jpeg", "png"));
+        if (files.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
+        try (var input = Files.newInputStream(files.getSelectedFile().toPath())) {
+            cover = BookCovers.normalize(input.readNBytes(BookCovers.MAX_BYTES + 1));
+            refreshCover();
+            errorLabel.setText(" ");
+        } catch (IOException | BizException ex) {
+            errorLabel.setText(ex instanceof BizException ? ex.getMessage() : "封面文件无法读取");
+        }
+    }
+
+    private JPanel coverPanel() {
+        JPanel panel = new JPanel();
+        panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
+        panel.setBackground(Theme.BG);
+        panel.setBorder(new EmptyBorder(16, 16, 16, 16));
+        preview.setAlignmentX(CENTER_ALIGNMENT);
+        panel.add(preview);
+        JLabel hint = new JLabel("JPG / PNG ≤ 5 MB");
+        hint.setAlignmentX(CENTER_ALIGNMENT);
+        hint.setFont(Theme.TINY);
+        hint.setForeground(Theme.MUTED);
+        panel.add(Box.createVerticalStrut(12));
+        panel.add(hint);
+        Widgets.Btn choose = new Widgets.Btn("选择封面", true, Theme.PRIMARY);
+        choose.addActionListener(e -> chooseCover());
+        Widgets.Btn reset = new Widgets.Btn("恢复默认", false, null);
+        reset.addActionListener(e -> { cover = null; refreshCover(); });
+        for (var button : new Widgets.Btn[]{choose, reset}) {
+            button.setAlignmentX(CENTER_ALIGNMENT);
+            button.setMaximumSize(new Dimension(140, 34));
+            panel.add(Box.createVerticalStrut(12));
+            panel.add(button);
+        }
+        return panel;
     }
 
     public boolean isSaved() {
@@ -79,25 +157,43 @@ public class BookEditDialog extends JDialog {
     }
 
     private JPanel buildContent() {
-        JPanel root = new JPanel(new BorderLayout());
+        JPanel root = new JPanel(new BorderLayout(22, 10));
+        root.add(coverPanel(), BorderLayout.WEST);
         root.setBackground(Color.WHITE);
         root.setBorder(new EmptyBorder(18, 22, 14, 22));
 
         JPanel form = new JPanel();
         form.setOpaque(false);
-        form.setLayout(new GridLayout(8, 1, 0, 6));
-        form.add(row("ISBN", isbnField));
+        form.setLayout(new GridLayout(6, 2, 16, 10));
         form.add(row("书名", titleField));
+        form.add(row("ISBN", isbnField));
         form.add(row("作者", authorField));
         form.add(row("出版社", publisherField));
         form.add(row("分类", categorySelect));
         form.add(row("定价", priceField));
         form.add(row("总册数", totalField));
         form.add(row("出版日期", dateField));
+        form.add(row("语种", languageField));
+        form.add(row("页数", pagesField));
+        form.add(row("索书号", callField));
+        form.add(row("馆藏位置", shelfField));
+
+        synopsis.setLineWrap(true);
+        synopsis.setWrapStyleWord(true);
+        synopsis.setFont(Theme.BODY);
+        synopsis.setMargin(new Insets(6, 8, 6, 8));
+        JScrollPane intro = new JScrollPane(synopsis);
+        intro.setBorder(BorderFactory.createLineBorder(Theme.BORDER));
+        JPanel description = row("内容简介（最多 2000 字）", intro);
+        intro.setPreferredSize(new Dimension(160, 92));
+        JPanel fields = new JPanel(new BorderLayout(0, 12));
+        fields.setOpaque(false);
+        fields.add(form, BorderLayout.NORTH);
+        fields.add(description, BorderLayout.CENTER);
 
         errorLabel.setFont(Theme.TINY);
         errorLabel.setForeground(Theme.DANGER);
-        JScrollPane scroll = new JScrollPane(form,
+        JScrollPane scroll = new JScrollPane(fields,
                 JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         scroll.setBorder(null);
         scroll.getViewport().setBackground(Color.WHITE);
@@ -129,14 +225,22 @@ public class BookEditDialog extends JDialog {
         l.setFont(Theme.TINY);
         l.setForeground(Theme.MUTED);
         p.add(l, BorderLayout.NORTH);
-        field.setPreferredSize(new Dimension(300, 34));
+        field.setPreferredSize(new Dimension(160, 34));
         p.add(field, BorderLayout.CENTER);
         return p;
     }
 
     private void save() {
         try {
-            Book target = origin == null ? new Book() : origin;
+            Book target = new Book();
+            if (origin != null) target.setBookId(origin.getBookId());
+            target.setSynopsis(synopsis.getText().trim());
+            target.setCallNumber(callField.getText().trim());
+            target.setShelf(shelfField.getText().trim());
+            target.setLanguage(languageField.getText().trim());
+            String pages = pagesField.getText().trim();
+            target.setPages(pages.isEmpty() ? null : Integer.valueOf(pages));
+            target.setCover(cover);
             target.setIsbn(isbnField.getText().trim());
             target.setTitle(titleField.getText().trim());
             target.setAuthor(authorField.getText().trim());
@@ -156,8 +260,10 @@ public class BookEditDialog extends JDialog {
             dispose();
         } catch (BizException e) {
             errorLabel.setText(e.getMessage());
+        } catch (DataAccessException ex) {
+            errorLabel.setText("保存失败，请检查出版日期及数据库连接");
         } catch (NumberFormatException e) {
-            errorLabel.setText("价格或册数格式不正确");
+            errorLabel.setText("价格、页数或册数格式不正确");
         }
     }
 

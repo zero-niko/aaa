@@ -4,6 +4,8 @@ import com.hznu.library.entity.User;
 import com.hznu.library.exception.DataAccessException;
 import com.hznu.library.service.UserService;
 import com.hznu.library.ui.swing.LoginFrame;
+import com.hznu.library.ui.swing.BookDetailDialog;
+import com.hznu.library.ui.swing.BookEditDialog;
 import com.hznu.library.ui.swing.MainFrame;
 import com.hznu.library.util.DBUtil;
 
@@ -34,13 +36,46 @@ public class UiShot {
             return;
         }
 
+        // 仅为内存库准备展示数据，覆盖非空排行和长书名布局。
+        UserService users = new UserService();
+        var books = new com.hznu.library.service.BookService()
+                .search(new com.hznu.library.service.BookQuery("*"));
+        var loans = new com.hznu.library.service.BorrowService();
+        String[] readers = {"R001", "R007", "R014"};
+        int count = 0;
+        for (var book : books) {
+            if (book.getAvailableCount() < 1) continue;
+            User reader = users.login(readers[count % readers.length], "123456");
+            loans.borrow(reader.getUserId(), book.getBookId());
+            if (++count == 6) break;
+        }
         shootLogin(new File(outDir, "0-login.png"));
         for (int i = 0; i < 5; i++) {
             final int page = i;
             String[] names = {"1-dashboard", "2-books", "3-borrow", "4-readers", "5-stats"};
             shootMain(admin, page, new File(outDir, names[i] + ".png"));
         }
+        SwingUtilities.invokeAndWait(() -> {
+            var service = new com.hznu.library.service.BookService();
+            var book = service.findById(books.get(0).getBookId());
+            captureDialog(new BookDetailDialog(null, book, () -> {}), new File(outDir, "6-detail.png"));
+            captureDialog(new BookEditDialog(null, book, service.categories()), new File(outDir, "7-edit.png"));
+        });
         System.out.println("done");
+    }
+
+    private static void captureDialog(JDialog dialog, File file) {
+        try {
+            dialog.validate();
+            if (!dialog.isDisplayable()) dialog.addNotify();
+            dialog.validate();
+            Container pane = dialog.getContentPane();
+            ImageIO.write(render(pane, pane.getWidth(), pane.getHeight()), "png", file);
+        } catch (Exception ex) {
+            throw new IllegalStateException(ex);
+        } finally {
+            dialog.dispose();
+        }
     }
 
     private static void shootLogin(File out) throws Exception {
@@ -66,13 +101,13 @@ public class UiShot {
         SwingUtilities.invokeAndWait(() -> {
             MainFrame frame = new MainFrame(admin);
             frame.setUndecorated(true);
-            frame.setSize(1240, 800);
+            frame.setSize(Integer.getInteger("shot.width", 1240), Integer.getInteger("shot.height", 800));
             frame.setLocation(-6000, -6000);
             frame.setVisible(true);
             frame.validate();
             frame.select(page);
             frame.validate();
-            BufferedImage img = render(frame.getContentPane(), 1240, 800);
+            BufferedImage img = render(frame.getContentPane(), frame.getWidth(), frame.getHeight());
             try {
                 ImageIO.write(img, "png", out);
                 System.out.println("shot " + out.getName());

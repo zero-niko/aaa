@@ -11,6 +11,7 @@ import com.hznu.library.service.BookService;
 import com.hznu.library.service.BorrowService;
 import com.hznu.library.service.UserService;
 import com.hznu.library.util.DBUtil;
+import com.hznu.library.util.BookCovers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
@@ -262,7 +263,7 @@ public final class WebServer {
         }
         List<String> rank = new ArrayList<>();
         for (Map<String, Object> m : borrowService.rank(10)) {
-            rank.add(Json.obj("title", Json.str(String.valueOf(m.get("title"))),
+            rank.add(Json.obj("bookId", m.get("book_id"), "title", Json.str(String.valueOf(m.get("title"))),
                     "count", Json.num(m.get("cnt"))));
         }
         List<String> cats = new ArrayList<>();
@@ -287,14 +288,21 @@ public final class WebServer {
             return;
         }
         Map<String, String> qs = query(ex);
+        if (qs.containsKey("id")) {
+            Book item = bookService.findById(parseInt(qs.get("id"), 0));
+            if (item == null) throw new BizException("图书不存在");
+            send(ex, 200, Json.obj("ok", true, "item", bookJson(item)));
+            return;
+        }
         BookQuery q = new BookQuery(qs.getOrDefault("keyword", ""));
         String cid = qs.get("categoryId");
         if (cid != null && !cid.isBlank() && !"0".equals(cid)) {
             q.setCategoryId(Integer.parseInt(cid));
         }
+        q.setFuzzy(!"0".equals(qs.get("fuzzy")) && !"false".equalsIgnoreCase(qs.get("fuzzy")));
         q.setOnlyAvailable("1".equals(qs.get("onlyAvailable")));
         q.setPage(parseInt(qs.get("page"), 1));
-        q.setPageSize(parseInt(qs.get("size"), 8));
+        q.setPageSize(Math.min(40, parseInt(qs.get("size"), 8)));
         String sort = qs.get("sort");
         if (sort != null && !sort.isBlank()) {
             q.setSortField(sort);
@@ -328,8 +336,30 @@ public final class WebServer {
             return;
         }
         Map<String, Object> m = Json.parse(readBody(ex));
-        Book b = new Book();
-        b.setBookId(Json.getInt(m, "bookId", 0));
+        int id = Json.getInt(m, "bookId", 0);
+        Book b = id > 0 ? bookService.findById(id) : new Book();
+        if (b == null) throw new BizException("图书不存在");
+        b.setSynopsis(Json.getStr(m, "synopsis", b.getSynopsis()));
+        b.setCallNumber(Json.getStr(m, "callNumber", b.getCallNumber()));
+        b.setShelf(Json.getStr(m, "shelf", b.getShelf()));
+        b.setLanguage(Json.getStr(m, "language", b.getLanguage()));
+        if (m.containsKey("pages")) {
+            String pages = Json.getStr(m, "pages", "").trim();
+            try {
+                b.setPages(pages.isEmpty() ? null : Integer.valueOf(pages));
+            } catch (NumberFormatException invalid) {
+                throw new BizException("页数应为正整数");
+            }
+        }
+        if (m.containsKey("cover")) {
+            String upload = Json.getStr(m, "cover", "");
+            try {
+                b.setCover(upload.isEmpty() ? null
+                        : BookCovers.normalize(java.util.Base64.getDecoder().decode(upload)));
+            } catch (IllegalArgumentException invalid) {
+                throw new BizException("封面数据无效");
+            }
+        }
         b.setIsbn(Json.getStr(m, "isbn", "").trim());
         b.setTitle(Json.getStr(m, "title", "").trim());
         b.setAuthor(Json.getStr(m, "author", "").trim());
@@ -340,9 +370,7 @@ public final class WebServer {
         b.setPrice(new BigDecimal(price.isEmpty() ? "0" : price));
         b.setTotalCount(Json.getInt(m, "totalCount", 1));
         String date = Json.getStr(m, "publishDate", "");
-        if (!date.isBlank()) {
-            b.setPublishDate(date);
-        }
+        b.setPublishDate(date.isBlank() ? null : date);
         if (b.getBookId() > 0) {
             bookService.updateBook(b);
         } else {
@@ -447,8 +475,7 @@ public final class WebServer {
         } catch (NumberFormatException ignored) {
             // 不是编号，按 ISBN 查
         }
-        List<Book> hits = bookService.search(new BookQuery(code.trim()).setPage(1).setPageSize(1));
-        return hits.isEmpty() ? null : hits.get(0);
+        return bookService.resolveForLoan(code);
     }
 
     /* ============================== 读者 ============================== */
@@ -546,6 +573,13 @@ public final class WebServer {
                 "totalCount", b.getTotalCount(),
                 "availableCount", b.getAvailableCount(),
                 "publishDate", Json.str(b.getPublishDate()),
+                "synopsis", Json.str(b.getSynopsis()),
+                "callNumber", Json.str(b.getCallNumber()),
+                "shelf", Json.str(b.getShelf()),
+                "language", Json.str(b.getLanguage()),
+                "pages", Json.num(b.getPages()),
+                "coverUrl", Json.str(BookCovers.dataUrl(b)),
+                "customCover", b.getCover() != null,
                 "available", b.isAvailable());
     }
 
@@ -617,7 +651,10 @@ public final class WebServer {
 
     private static String readBody(HttpExchange ex) throws IOException {
         try (InputStream in = ex.getRequestBody()) {
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            int limit = 7 * 1024 * 1024;
+            byte[] data = in.readNBytes(limit + 1);
+            if (data.length > limit) throw new BizException("提交内容过大，封面上限为 5 MB");
+            return new String(data, StandardCharsets.UTF_8);
         }
     }
 

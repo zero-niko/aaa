@@ -21,6 +21,31 @@ public class Book {
     private int availableCount = 1;
     private String publishDate;
 
+    private String synopsis;
+    private String callNumber;
+    private String shelf;
+    private String language;
+    private Integer pages;
+    private byte[] cover;
+
+    public String getSynopsis() { return synopsis; }
+    public void setSynopsis(String value) { synopsis = value; }
+
+    public String getCallNumber() { return callNumber; }
+    public void setCallNumber(String value) { callNumber = value; }
+
+    public String getShelf() { return shelf; }
+    public void setShelf(String value) { shelf = value; }
+
+    public String getLanguage() { return language; }
+    public void setLanguage(String value) { language = value; }
+
+    public Integer getPages() { return pages; }
+    public void setPages(Integer value) { pages = value; }
+
+    public byte[] getCover() { return cover; }
+    public void setCover(byte[] value) { cover = value; }
+
     public Book() {
     }
 

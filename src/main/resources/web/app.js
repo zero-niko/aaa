@@ -9,7 +9,7 @@ const state = {
   user: null,
   page: '',
   categories: [],
-  bookQuery: { keyword: '', categoryId: 0, onlyAvailable: false, page: 1, size: 8 },
+  bookQuery: { keyword: '', fuzzy: true, categoryId: 0, onlyAvailable: false, page: 1, size: 8 },
   bookTotal: 0,
   readerQuery: { keyword: '', role: '', status: '' },
   readerRows: [],
@@ -19,7 +19,7 @@ const isAdmin = () => state.user && state.user.role === 'ADMIN';
 
 const PAGES = {
   dashboard: { title: '工作台', sub: '馆藏与借阅概览', admin: true },
-  books: { title: '图书管理', sub: '检索、维护馆藏信息', admin: false },
+  books: { title: '图书管理', sub: '支持模糊查询，多个关键词用空格分隔，如“红楼 曹雪芹”', admin: false },
   borrow: { title: '借阅办理', sub: '借出、归还与续借', admin: false },
   readers: { title: '读者管理', sub: '读者账号与借阅权限', admin: true },
   stats: { title: '统计报表', sub: '借阅排行、分类与逾期', admin: true },
@@ -160,7 +160,7 @@ async function loadDashboard() {
   const rows = (d.recent || []).map(r => `
     <tr>
       <td>${esc(r.readerName)}</td>
-      <td class="title-cell">${esc(r.bookTitle)}</td>
+      <td><button class="book-link" data-book="${r.bookId}">${esc(r.bookTitle)}</button></td>
       <td class="num">${esc(r.dueDate)}</td>
       <td>${statusTag(r)}</td>
     </tr>`).join('') || '<tr><td colspan="4"><div class="empty">暂无在借记录</div></td></tr>';
@@ -168,7 +168,7 @@ async function loadDashboard() {
   const overdueRows = (d.overdue || []).map(r => `
     <tr>
       <td>${esc(r.readerName)} <span class="muted">${esc(r.readerNo || '')}</span></td>
-      <td class="title-cell">${esc(r.bookTitle)}</td>
+      <td><button class="book-link" data-book="${r.bookId}">${esc(r.bookTitle)}</button></td>
       <td class="num">${esc(r.dueDate)}</td>
       <td><span class="tag danger">${r.overdueDays} 天</span></td>
       <td class="num">${(Number(r.overdueDays) * 0.2 > 20 ? 20 : Number(r.overdueDays) * 0.2).toFixed(2)}</td>
@@ -229,42 +229,52 @@ async function ensureCategories() {
   state.categories = d.items || [];
 }
 
+let bookRequest = 0;
 async function loadBooks() {
+  const request = ++bookRequest;
   await ensureCategories();
   const q = state.bookQuery;
   const params = new URLSearchParams({
-    keyword: q.keyword, page: q.page, size: q.size,
+    keyword: q.keyword, fuzzy: q.fuzzy ? '1' : '0', page: q.page, size: q.size,
   });
   if (q.categoryId) params.set('categoryId', q.categoryId);
   if (q.onlyAvailable) params.set('onlyAvailable', '1');
   const d = await api('/api/books?' + params);
+  if (request !== bookRequest || state.page !== 'books') return;
   state.bookTotal = d.total;
   renderBooks(d.items || [], d.total, q.page, q.size);
 }
 
 function renderBooks(items, total, page, size) {
+  $('#pageSub').textContent = state.bookQuery.fuzzy
+    ? '模糊匹配 · 多个关键词用空格分隔，如“红楼 曹雪芹”'
+    : '精确匹配 · 请输入完整书名、作者、出版社、ISBN 或索书号';
   const catOptions = ['<option value="0">全部分类</option>']
     .concat(state.categories.map(c => `<option value="${c.id}"${state.bookQuery.categoryId === c.id ? ' selected' : ''}>${esc(c.name)}</option>`))
     .join('');
 
   const rows = items.map(b => `
-    <tr>
-      <td class="num">${b.bookId}</td>
+    <tr class="catalog-row" data-book="${b.bookId}">
+      <td><img class="cover-thumb" src="${esc(b.coverUrl)}" alt="" width="46" height="64"></td>
+      <td><button class="book-link" type="button">${esc(b.title)}</button>
+        <div class="catalog-author">${esc(b.author || '作者未著录')}</div></td>
       <td class="num">${esc(b.isbn)}</td>
-      <td class="title-cell">${esc(b.title)}</td>
-      <td>${esc(b.author)}</td>
+      <td>${esc(b.publisher || '—')}</td>
       <td>${esc(b.categoryName || '—')}</td>
       <td class="num">${b.availableCount} / ${b.totalCount}</td>
       <td>${b.available ? '<span class="tag ok">在架</span>' : '<span class="tag">已借完</span>'}</td>
       <td>${isAdmin() ? `<button class="btn sm" data-edit="${b.bookId}">编辑</button>
-        <button class="btn sm ghost-danger" data-del="${b.bookId}" data-title="${esc(b.title)}">删除</button>` : ''}</td>
-    </tr>`).join('') || `<tr><td colspan="8"><div class="empty">没有匹配的图书，试试 <b>java*</b> 写法</div></td></tr>`;
+        <button class="btn sm ghost-danger" data-del="${b.bookId}" data-title="${esc(b.title)}">删除</button>` : '<span class="catalog-author">查看详情</span>'}</td>
+    </tr>`).join('') || `<tr><td colspan="8"><div class="empty">${state.bookQuery.fuzzy ? '没有匹配的图书，请尝试其他关键词' : '未找到完全匹配的图书，可开启模糊匹配'}</div></td></tr>`;
 
   $('#content').innerHTML = `
     <section class="card">
       <div class="card-head">
         <div class="filters">
-          <input id="kw" class="input search" placeholder="书名 / 作者 / ISBN（支持 * 与 ?）" value="${esc(state.bookQuery.keyword)}">
+          <input id="kw" class="input search" placeholder="书名 / 作者 / ISBN / 索书号" value="${esc(state.bookQuery.keyword)}">
+          <label class="fuzzy-switch" title="关闭后按完整书名、作者、出版社、ISBN 或索书号匹配">
+            <input type="checkbox" role="switch" id="fuzzy" ${state.bookQuery.fuzzy ? 'checked' : ''}>模糊匹配
+          </label>
           <select id="cat" class="select">${catOptions}</select>
           <label class="muted" style="display:flex;align-items:center;gap:6px">
             <input type="checkbox" id="onlyAvail" ${state.bookQuery.onlyAvailable ? 'checked' : ''}> 仅在架
@@ -277,7 +287,7 @@ function renderBooks(items, total, page, size) {
       <div class="table-wrap">
         <table>
           <thead><tr>
-            <th>编号</th><th>ISBN</th><th>书名</th><th>作者</th><th>分类</th><th>可借 / 总数</th><th>状态</th><th>操作</th>
+            <th>封面</th><th>书名 / 作者</th><th>ISBN</th><th>出版社</th><th>分类</th><th>可借 / 总数</th><th>状态</th><th>操作</th>
           </tr></thead>
           <tbody>${rows}</tbody>
         </table>
@@ -286,6 +296,7 @@ function renderBooks(items, total, page, size) {
     </section>`;
 
   const doSearch = () => {
+    state.bookQuery.fuzzy = $('#fuzzy').checked;
     state.bookQuery.keyword = $('#kw').value.trim();
     state.bookQuery.categoryId = Number($('#cat').value);
     state.bookQuery.onlyAvailable = $('#onlyAvail').checked;
@@ -296,8 +307,9 @@ function renderBooks(items, total, page, size) {
   $('#kw').onkeydown = e => { if (e.key === 'Enter') doSearch(); };
   $('#cat').onchange = doSearch;
   $('#onlyAvail').onchange = doSearch;
+  $('#fuzzy').onchange = doSearch;
   $('#resetBtn').onclick = () => {
-    state.bookQuery = { keyword: '', categoryId: 0, onlyAvailable: false, page: 1, size: 8 };
+    state.bookQuery = { keyword: '', fuzzy: true, categoryId: 0, onlyAvailable: false, page: 1, size: 8 };
     loadBooks().catch(e => toast(e.message, 'error'));
   };
   if (isAdmin()) {
@@ -349,7 +361,7 @@ async function loadBorrow() {
     <tr>
       <td class="num">${r.recordId}</td>
       ${isAdmin() ? `<td>${esc(r.readerName)} <span class="muted">${esc(r.readerNo || '')}</span></td>` : ''}
-      <td class="title-cell">${esc(r.bookTitle)}</td>
+      <td><button class="book-link" data-book="${r.bookId}">${esc(r.bookTitle)}</button></td>
       <td class="num">${esc(r.borrowDate)}</td>
       <td class="num">${esc(r.dueDate)}</td>
       <td>${statusTag(r)}</td>
@@ -367,7 +379,7 @@ async function loadBorrow() {
             <input id="bReader" class="input" placeholder="例如 R001 或 李明">
           </div>
           <div class="field">
-            <label>图书（ISBN 或编号）</label>
+            <label>图书（ISBN、书名或编号）</label>
             <input id="bBook" class="input" placeholder="例如 9787111213826">
           </div>
           <button class="btn primary" id="borrowBtn">借 出</button>
@@ -519,7 +531,7 @@ async function loadStats() {
   const maxRank = Math.max(1, ...rank.map(r => Number(r.count)));
   const rankRows = rank.map((r, i) => `
     <div class="rank-row">
-      <span class="rank-name">${i + 1}. ${esc(r.title)}</span>
+      <button class="book-link rank-name" data-book="${r.bookId}">${i + 1}. ${esc(r.title)}</button>
       <div class="rank-track"><div class="rank-fill" style="width:${Math.round(Number(r.count) / maxRank * 100)}%"></div></div>
       <span class="rank-count">${r.count}</span>
     </div>`).join('') || '<div class="empty">暂无借阅数据</div>';
@@ -531,7 +543,7 @@ async function loadStats() {
   const overdue = (d.overdue || []).map(r => `
     <tr>
       <td>${esc(r.readerName)}</td>
-      <td class="title-cell">${esc(r.bookTitle)}</td>
+      <td><button class="book-link" data-book="${r.bookId}">${esc(r.bookTitle)}</button></td>
       <td class="num">${esc(r.dueDate)}</td>
       <td><span class="tag danger">${r.overdueDays} 天</span></td>
       <td class="num">${Number(r.overdueDays) * 0.2 > 20 ? '20.00' : (Number(r.overdueDays) * 0.2).toFixed(2)}</td>
@@ -566,7 +578,49 @@ async function loadStats() {
 
 /* ------------------------------ 弹窗 ------------------------------ */
 
+$('#content').addEventListener('click', async event => {
+  const row = event.target.closest('[data-book]');
+  if (!row || event.target.closest('[data-edit], [data-del]')) return;
+  try {
+    const result = await api('/api/books?id=' + encodeURIComponent(row.dataset.book));
+    showBook(result.item);
+  } catch (err) { toast(err.message, 'error'); }
+});
+
+function showBook(b) {
+  const fields = [
+    ['作者', b.author], ['出版社', b.publisher], ['出版日期', b.publishDate],
+    ['ISBN', b.isbn], ['分类', b.categoryName], ['语种', b.language],
+    ['页数', b.pages ? b.pages + ' 页' : ''], ['定价', '¥ ' + Number(b.price).toFixed(2)],
+    ['索书号', b.callNumber], ['馆藏位置', b.shelf]
+  ];
+  openModal(`
+    <div class="book-detail">
+      <aside><img alt="图书封面" src="${esc(b.coverUrl)}">
+        <strong>${b.available ? '在架可借' : '已全部借出'}</strong>
+        <div>可借 ${b.availableCount} 册 / 共 ${b.totalCount} 册</div>
+        <small>馆藏编号　${b.bookId}</small>
+      </aside>
+      <section>
+        <h3>${esc(b.title)}</h3>
+        <dl>${fields.map(([label, value]) => `<dt>${label}</dt><dd>${esc(value || '未著录')}</dd>`).join('')}</dl>
+        <h4>内容简介</h4><p>${esc(b.synopsis || '暂无简介')}</p>
+      </section>
+    </div>
+    <div class="modal-actions">
+      ${isAdmin() ? '<button class="btn" id="editDetail">编辑图书</button>' : ''}
+      <button class="btn primary" data-close>关闭</button>
+    </div>`);
+  if (isAdmin()) $('#editDetail').onclick = () => bookModal(b);
+  $('#modalBox [data-close]').focus({preventScroll: true});
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('#modal').classList.contains('hidden')) closeModal();
+});
+
 function openModal(html) {
+  $('#modalBox').scrollTop = 0;
   $('#modalBox').innerHTML = html;
   $('#modal').classList.remove('hidden');
   $$('#modalBox [data-close]').forEach(b => b.onclick = closeModal);
@@ -593,13 +647,52 @@ async function bookModal(book) {
       <div class="field"><label>分类</label><select id="fCat" class="select">${opts}</select></div>
       <div class="field"><label>价格</label><input id="fPrice" class="input" value="${book ? book.price : '0'}"></div>
       <div class="field"><label>总册数</label><input id="fTotal" class="input" type="number" min="1" value="${book ? book.totalCount : 1}"></div>
-      <div class="field full"><label>出版日期</label><input id="fDate" class="input" type="date" value="${book ? book.publishDate : ''}"></div>
+      <div class="field"><label>出版日期</label><input id="fDate" class="input" type="date" value="${esc(book?.publishDate)}"></div>
+      <div class="field"><label for="fPages">页数</label><input class="input" id="fPages" type="number" min="1" value="${esc(book?.pages)}"></div>
+      <div class="field"><label for="fLanguage">语种</label><input class="input" id="fLanguage" maxlength="32" value="${esc(book?.language)}"></div>
+      <div class="field"><label for="fCall">索书号</label><input class="input" id="fCall" maxlength="64" value="${esc(book?.callNumber)}"></div>
+      <div class="field full"><label for="fShelf">馆藏位置</label><input class="input" id="fShelf" maxlength="100" value="${esc(book?.shelf)}"></div>
+      <div class="field full"><label for="fIntro">内容简介</label><textarea class="input" id="fIntro" maxlength="2000" rows="4">${esc(book?.synopsis)}</textarea></div>
+      <div class="full cover-edit">
+        <img id="fPreview" alt="封面预览" ${book ? `src="${esc(book.coverUrl)}"` : 'hidden'}>
+        <div class="field">
+          <label for="fCover">图书封面 · JPG / PNG，最大 5 MB，未上传时按书名生成</label>
+          <input id="fCover" type="file" accept="image/jpeg,image/png">
+          <button class="btn sm" id="resetCover" type="button">恢复默认封面</button>
+        </div>
+      </div>
     </div>
     <div class="modal-actions">
       <button class="btn" data-close>取消</button>
       <button class="btn primary" id="saveBook">保存</button>
     </div>`);
-  $('#saveBook').onclick = async () => {
+  const picker = $('#fCover'), preview = $('#fPreview'), save = $('#saveBook');
+  let cover;
+  picker.onchange = async () => {
+    const file = picker.files[0];
+    if (!file) return;
+    if (!['image/png', 'image/jpeg'].includes(file.type) || file.size > 5 * 1024 * 1024) {
+      picker.value = '';
+      return toast('请选择 5 MB 以内的 JPG 或 PNG 图片', 'error');
+    }
+    const reader = new FileReader();
+    save.disabled = picker.disabled = $('#resetCover').disabled = true;
+    reader.onload = () => {
+      cover = reader.result.split(',')[1];
+      preview.src = reader.result;
+      preview.hidden = false;
+    };
+    reader.onerror = () => toast('读取图片失败', 'error');
+    const reset = $('#resetCover');
+    reader.onloadend = () => { save.disabled = picker.disabled = reset.disabled = false; };
+    reader.readAsDataURL(file);
+  };
+  $('#resetCover').onclick = () => {
+    cover = '';
+    picker.value = '';
+    preview.hidden = true;
+  };
+  save.onclick = async () => {
     const body = {
       bookId: book ? book.bookId : 0,
       title: $('#fTitle').value.trim(),
@@ -610,6 +703,12 @@ async function bookModal(book) {
       price: $('#fPrice').value,
       totalCount: Number($('#fTotal').value),
       publishDate: $('#fDate').value,
+      pages: $('#fPages').value,
+      language: $('#fLanguage').value.trim(),
+      callNumber: $('#fCall').value.trim(),
+      shelf: $('#fShelf').value.trim(),
+      synopsis: $('#fIntro').value.trim(),
+      cover,
     };
     if (!body.title || !body.isbn) return toast('书名与 ISBN 必填', 'error');
     try {

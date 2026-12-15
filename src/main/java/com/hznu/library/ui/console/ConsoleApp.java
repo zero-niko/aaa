@@ -129,8 +129,10 @@ public class ConsoleApp {
     }
 
     private void searchBooks() {
-        String keyword = InputUtil.readLine("关键词（书名/作者/ISBN，支持 * 与 ?，回车看全部）：");
-        BookQuery query = new BookQuery(keyword).setPageSize(20);
+        String keyword = InputUtil.readLine("关键词（可用空格组合，如 红楼 曹雪芹，回车看全部）：");
+        boolean fuzzy = keyword.isBlank() || !"n".equalsIgnoreCase(
+                InputUtil.readLine("模糊匹配？输入 n 切换为精确匹配", "y"));
+        BookQuery query = new BookQuery(keyword).setFuzzy(fuzzy).setPageSize(20);
         List<Book> list = bookService.search(query);
         System.out.println();
         System.out.printf("  %-4s %-14s %-28s %-16s %-8s %s%n",
@@ -153,13 +155,12 @@ public class ConsoleApp {
             return;
         }
         String kw = InputUtil.readLine("图书 ISBN 或书名（支持 * 通配符）：");
-        List<Book> list = bookService.search(new BookQuery(kw).setPageSize(20));
-        if (list.isEmpty()) {
-            System.out.println("  ✗ 未找到图书");
-            return;
-        }
-        Book book = list.get(0);
         try {
+            Book book = bookService.resolveForLoan(kw);
+            if (book == null) {
+                System.out.println("  ✗ 未找到图书");
+                return;
+            }
             BorrowRecord record = borrowService.borrow(reader.getUserId(), book.getBookId());
             System.out.println("  ✓ 借出成功：《" + book.getTitle() + "》→ " + reader.getRealName()
                     + "，应还 " + record.getDueDate().format(FMT));

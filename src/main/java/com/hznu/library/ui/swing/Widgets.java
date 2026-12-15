@@ -21,8 +21,51 @@ public final class Widgets {
 
     /* ================= 卡片 ================= */
 
+    static JLabel logo(int size) {
+        JLabel mark = new JLabel() {
+            @Override protected void paintComponent(Graphics graphics) {
+                Graphics2D g = (Graphics2D) graphics.create();
+                Theme.aa(g);
+                g.scale(getWidth() / 40.0, getHeight() / 40.0);
+                g.setColor(new Color(0x80E2C3));
+                g.fillRoundRect(0, 0, 40, 40, 13, 13);
+                g.setColor(Theme.SIDEBAR);
+                for (int i = 0; i < 2; i++) {
+                    g.fillPolygon(new int[]{8, 19, 19, 8}, new int[]{10, 13, 31, 28}, 4);
+                    g.translate(40, 0);
+                    g.scale(-1, 1);
+                }
+                g.dispose();
+            }
+        };
+        mark.setPreferredSize(new Dimension(size, size));
+        mark.setMaximumSize(mark.getPreferredSize());
+        return mark;
+    }
+
+    static Card toolbar(JPanel filters, JPanel actions) {
+        Card bar = new Card(new BorderLayout(0, 10)) {
+            @Override public void doLayout() {
+                boolean stacked = getWidth() < filters.getPreferredSize().width
+                        + actions.getPreferredSize().width + 24;
+                BorderLayout layout = (BorderLayout) getLayout();
+                String position = stacked ? BorderLayout.SOUTH : BorderLayout.EAST;
+                if (!position.equals(layout.getConstraints(actions))) {
+                    remove(actions);
+                    add(actions, position);
+                    revalidate();
+                }
+                super.doLayout();
+            }
+        };
+        bar.setBorder(new EmptyBorder(14, 6, 14, 6));
+        bar.add(filters, BorderLayout.WEST);
+        bar.add(actions, BorderLayout.EAST);
+        return bar;
+    }
+
     public static class Card extends JPanel {
-        private int radius = 12;
+        private int radius = 20;
 
         public Card(LayoutManager lm) {
             super(lm);
@@ -53,7 +96,7 @@ public final class Widgets {
         wrap.setOpaque(false);
         JPanel head = new JPanel(new BorderLayout());
         head.setOpaque(false);
-        head.setBorder(new EmptyBorder(14, 18, 8, 18));
+        head.setBorder(new EmptyBorder(16, 18, 12, 18));
         JLabel t = new JLabel(title);
         t.setFont(Theme.H3);
         t.setForeground(Theme.TEXT);
@@ -133,7 +176,7 @@ public final class Widgets {
             setFont(Theme.BODY);
             setForeground(Theme.TEXT);
             setOpaque(false);
-            setBorder(new EmptyBorder(0, 12, 0, 12));
+            setBorder(new EmptyBorder(0, 9, 0, 9));
         }
 
         /**
@@ -162,7 +205,7 @@ public final class Widgets {
             if (getText().isEmpty() && placeholder != null) {
                 Graphics2D g2 = (Graphics2D) g0.create();
                 Theme.aa(g2);
-                g2.setColor(new Color(0xA9B2BF));
+                g2.setColor(new Color(0x778A8D));
                 g2.setFont(Theme.BODY);
                 FontMetrics fm = g2.getFontMetrics();
                 g2.drawString(placeholder, 13, (h - fm.getHeight()) / 2 + fm.getAscent());
@@ -192,7 +235,7 @@ public final class Widgets {
             setFont(Theme.BODY);
             setForeground(Theme.TEXT);
             setOpaque(false);
-            setBorder(new EmptyBorder(0, 12, 0, 12));
+            setBorder(new EmptyBorder(0, 9, 0, 9));
         }
 
         @Override
@@ -206,7 +249,7 @@ public final class Widgets {
             if (getPassword().length == 0 && placeholder != null) {
                 Graphics2D g2 = (Graphics2D) g0.create();
                 Theme.aa(g2);
-                g2.setColor(new Color(0xA9B2BF));
+                g2.setColor(new Color(0x778A8D));
                 g2.setFont(Theme.BODY);
                 FontMetrics fm = g2.getFontMetrics();
                 g2.drawString(placeholder, 13, (getHeight() - fm.getHeight()) / 2 + fm.getAscent());
@@ -423,9 +466,29 @@ public final class Widgets {
     }
 
     public static class Table extends JTable {
+        @Override public String getToolTipText(java.awt.event.MouseEvent e) {
+            int row = rowAtPoint(e.getPoint()), col = columnAtPoint(e.getPoint());
+            if (row < 0 || col < 0) return null;
+            Object value = getValueAt(row, col);
+            if (value == null) return null;
+            String text = value.toString();
+            return getFontMetrics(getFont()).stringWidth(text) + 18 > getColumnModel()
+                    .getColumn(col).getWidth() ? text : null;
+        }
+
+        @Override protected void paintComponent(Graphics graphics) {
+            super.paintComponent(graphics);
+            if (getRowCount() == 0 && getHeight() > 40) {
+                Graphics2D g = (Graphics2D) graphics.create();
+                Theme.aa(g);
+                Theme.textCenter(g, "暂无记录", Theme.BODY, Theme.MUTED, getWidth(), getHeight());
+                g.dispose();
+            }
+        }
+
         public Table(AbstractTableModel model) {
             super(model);
-            setRowHeight(42);
+            setRowHeight(45);
             setFont(Theme.BODY);
             setForeground(Theme.TEXT);
             setBackground(Color.WHITE);
@@ -447,7 +510,7 @@ public final class Widgets {
                     l.setBackground(Theme.ROW_ALT);
                     l.setBorder(BorderFactory.createCompoundBorder(
                             BorderFactory.createMatteBorder(0, 0, 1, 0, Theme.BORDER),
-                            new EmptyBorder(0, 12, 0, 12)));
+                            new EmptyBorder(0, 9, 0, 9)));
                     l.setOpaque(true);
                     return l;
                 }
@@ -457,11 +520,19 @@ public final class Widgets {
                 public Component getTableCellRendererComponent(JTable t, Object v, boolean s,
                                                                boolean f, int r, int c) {
                     JLabel l = (JLabel) super.getTableCellRendererComponent(t, v, s, f, r, c);
-                    l.setBorder(new EmptyBorder(0, 12, 0, 12));
+                    l.setBorder(new EmptyBorder(0, 9, 0, 9));
                     l.setFont(Theme.BODY);
                     if (!s) {
                         l.setBackground(r % 2 == 0 ? Color.WHITE : Theme.ROW_ALT);
-                        l.setForeground(Theme.TEXT);
+                        l.setForeground(switch (t.getColumnName(c)) {
+                            case "状态" -> switch (String.valueOf(v)) {
+                                case "在架", "启用", "借阅中" -> Theme.PRIMARY;
+                                case "停用", "已逾期", "已借完" -> Theme.DANGER;
+                                default -> Theme.TEXT;
+                            };
+                            case "图书", "操作", "催还" -> Theme.ACCENT;
+                            default -> Theme.TEXT;
+                        });
                     }
                     return l;
                 }

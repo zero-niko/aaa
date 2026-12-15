@@ -42,6 +42,17 @@ public class StatsPanel extends JPanel implements MainFrame.Refreshable {
         JPanel top = new JPanel(new GridLayout(1, 2, 16, 0));
         top.setOpaque(false);
         Widgets.Card rankCard = new Widgets.Card(new BorderLayout());
+        rankChart.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        rankChart.addMouseListener(new MouseAdapter() {
+            @Override public void mouseClicked(MouseEvent e) {
+                int y = e.getY() - rankChart.getInsets().top;
+                int index = y / rankChart.rowHeight();
+                if (y >= 0 && index < rankChart.data.size() && SwingUtilities.isLeftMouseButton(e)) {
+                    int id = rankChart.toInt(rankChart.data.get(index).get("book_id"));
+                    BookDetailDialog.open(frame, id, null);
+                }
+            }
+        });
         JScrollPane rankScroll = new JScrollPane(rankChart,
                 JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         rankScroll.setBorder(null);
@@ -63,7 +74,9 @@ public class StatsPanel extends JPanel implements MainFrame.Refreshable {
             public void mouseClicked(MouseEvent e) {
                 int row = overdueTable.getSelectedRow();
                 int col = overdueTable.getSelectedColumn();
-                if (row >= 0 && col == 5) {
+                if (row >= 0 && col == 1) {
+                    BookDetailDialog.open(frame, overdueModel.getRow(row).getBookId(), null);
+                } else if (row >= 0 && col == 5) {
                     BorrowRecord r = overdueModel.getRow(row);
                     frame.status().ok("已向 " + (r.getReaderName() == null ? "读者" : r.getReaderName())
                             + " 发送催还提醒（原型演示，未真正发送）");
@@ -139,7 +152,7 @@ public class StatsPanel extends JPanel implements MainFrame.Refreshable {
                 FontMetrics fm = g.getFontMetrics();
                 if (data.isEmpty()) {
                     g.setColor(Theme.MUTED);
-                    g.drawString("暂无借阅数据", 0, 22);
+                    Theme.textCenter(g, "暂无借阅数据", Theme.BODY, Theme.MUTED, width, getHeight());
                     return;
                 }
                 int max = 1, countWidth = 0;
@@ -160,11 +173,11 @@ public class StatsPanel extends JPanel implements MainFrame.Refreshable {
                     int value = toInt(row.get("cnt"));
                     g.setColor(Theme.TEXT);
                     g.drawString(ellipsis(fm, title, barX - 10), 0, baseline);
-                    g.setColor(new Color(0xEDF2F9));
+                    g.setColor(new Color(0xEAF3EF));
                     g.fillRoundRect(barX, middle - 6, barWidth, 12, 6, 6);
                     if (value > 0) {
                         int fill = (int) Math.round(barWidth * (double) value / max);
-                        g.setColor(i == 0 ? Theme.PRIMARY : new Color(0x8FB3DF));
+                        g.setColor(i == 0 ? Theme.PRIMARY : new Color(0x80BEB1));
                         g.fillRoundRect(barX, middle - 6, Math.min(barWidth, Math.max(3, fill)), 12, 6, 6);
                     }
                     String count = String.valueOf(value);

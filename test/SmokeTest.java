@@ -13,6 +13,7 @@ import com.hznu.library.service.BookService;
 import com.hznu.library.service.BorrowService;
 import com.hznu.library.service.UserService;
 import com.hznu.library.util.DBUtil;
+import com.hznu.library.util.BookCovers;
 import com.hznu.library.util.LikePattern;
 
 import java.math.BigDecimal;
@@ -69,6 +70,27 @@ public class SmokeTest {
                 == bookService.search(new BookQuery("*").setPageSize(100)).size());
         check("大小写不敏感：JAVA* 也能命中", bookService.search(new BookQuery("JAVA*")).size() == 1);
 
+        check("书名允许跳字", bookService.count(new BookQuery("红梦")) == 1);
+        check("混合中英文且忽略大小写", bookService.count(new BookQuery("jAvA思想")) == 1);
+        check("跨字段组合检索", bookService.count(new BookQuery("  曹雪芹　红楼  ")) == 1);
+        check("组合词必须同时命中", bookService.count(new BookQuery("红楼 余华")) == 0);
+        check("作者与出版社片段", bookService.count(new BookQuery("eck 机械")) == 1);
+        check("带分隔符的 ISBN", bookService.count(new BookQuery("978-7-111 21382-6")) == 1);
+        check("模糊查询分页", bookService.count(new BookQuery("算法")) == 2
+                && bookService.search(new BookQuery("算法").setPageSize(1).setPage(2)).size() == 1);
+        check("保留单字通配符", bookService.count(new BookQuery("红?梦")) == 1);
+        check("下划线仍是普通字符", bookService.count(new BookQuery("红_梦")) == 0);
+        expectFail("多本匹配时不自动借出", () -> bookService.resolveForLoan("算法"));
+        check("唯一模糊结果可定位", "红楼梦".equals(bookService.resolveForLoan("红梦").getTitle()));
+
+        check("默认模糊匹配", bookService.count(new BookQuery("红楼")) == 1);
+        check("精确模式排除片段", bookService.count(new BookQuery("红楼").setFuzzy(false)) == 0);
+        check("精确模式保留内部空格并忽略大小写", bookService.search(
+                new BookQuery(" java 编程思想 ").setFuzzy(false)).size() == 1);
+        check("精确模式作者全名", bookService.count(new BookQuery("曹雪芹").setFuzzy(false)) == 1);
+        check("精确模式不解释通配符", bookService.count(new BookQuery("红*").setFuzzy(false)) == 0);
+        check("空查询保留全部书目", bookService.count(new BookQuery("").setFuzzy(false))
+                == bookService.count(new BookQuery()));
         System.out.println("=== 4. 借书 ===");
         Book javaBook = r1.get(0);
         int readerId = reader.getUserId();
@@ -129,7 +151,33 @@ public class SmokeTest {
         System.out.println("=== 8. 图书增删改 ===");
         Book newBook = new Book("9780000000001", "测试图书", "测试作者", "测试出版社", 1,
                 new BigDecimal("10.00"), 2);
+        var catalog = bookService.search(new BookQuery().setPageSize(100));
+        check("示例书目均有简介", catalog.size() == 13 && catalog.stream()
+                .allMatch(b -> b.getSynopsis() != null && !b.getSynopsis().isBlank()));
+        check("详情包含分类", bookService.findById(javaBook.getBookId()).getCategoryName() != null);
+        newBook.setCallNumber("TP312/A-01");
+        newBook.setShelf("二楼 A 架");
+        newBook.setLanguage("中文");
+        newBook.setPages(256);
+        newBook.setSynopsis("第一段\n第二段");
+        String generated = BookCovers.dataUrl(newBook);
+        byte[] jpeg = BookCovers.normalize(java.util.Base64.getDecoder()
+                .decode(generated.substring(generated.indexOf(',') + 1)));
+        newBook.setCover(jpeg);
         bookService.addBook(newBook);
+        Book detail = bookService.findById(newBook.getBookId());
+        check("按索书号查找", bookService.count(new BookQuery("TP312/A-01")) == 1);
+        check("简介与位置保存", detail.getSynopsis().equals(newBook.getSynopsis())
+                && detail.getShelf().equals(newBook.getShelf()));
+        check("语种、页数与索书号保存", detail.getPages() == 256
+                && "中文".equals(detail.getLanguage()) && "TP312/A-01".equals(detail.getCallNumber()));
+        check("封面保存与读取", java.util.Arrays.equals(jpeg, detail.getCover()));
+        expectFail("拒绝无效图片", () -> BookCovers.normalize(new byte[]{1, 2}));
+        detail.setPages(-1);
+        expectFail("拒绝负数页数", () -> bookService.updateBook(detail));
+        detail.setPages(120);
+        detail.setSynopsis("长".repeat(2001));
+        expectFail("拒绝过长简介", () -> bookService.updateBook(detail));
         check("新增图书成功", newBook.getBookId() > 0);
         expectFail("ISBN 重复被拒绝", () -> bookService.addBook(
                 new Book("9780000000001", "另一本", "x", "y", 1, BigDecimal.ONE, 1)));
@@ -139,6 +187,11 @@ public class SmokeTest {
         Book updated = bookService.findById(newBook.getBookId());
         check("改总册数后可借数同步为 4", updated.getAvailableCount() == 4 && updated.getTotalCount() == 4);
 
+        updated.setCover(null);
+        updated.setSynopsis("新简介");
+        bookService.updateBook(updated);
+        Book revised = bookService.findById(newBook.getBookId());
+        check("恢复默认封面并修改简介", revised.getCover() == null && "新简介".equals(revised.getSynopsis()));
         expectFail("删除有借阅历史的图书被拒绝", () -> bookService.deleteBook(javaBook.getBookId()));
         bookService.deleteBook(newBook.getBookId());
         check("删除无历史图书成功", bookService.findById(newBook.getBookId()) == null);

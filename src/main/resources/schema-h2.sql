@@ -33,6 +33,12 @@ CREATE TABLE IF NOT EXISTS t_book (
   total_count     INT NOT NULL DEFAULT 1,
   available_count INT NOT NULL DEFAULT 1,
   publish_date    DATE,
+  synopsis VARCHAR(2000),
+  call_number VARCHAR(64),
+  shelf VARCHAR(100),
+  book_language VARCHAR(32),
+  page_count INT,
+  cover BLOB,
   create_time     DATETIME DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT ck_book_stock CHECK (available_count >= 0 AND available_count <= total_count)
 );

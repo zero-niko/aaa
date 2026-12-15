@@ -59,7 +59,18 @@ public class BookDaoImpl extends AbstractDao<Book> implements BookDao {
         b.setAvailableCount(rs.getInt("available_count"));
         java.sql.Date pd = rs.getDate("publish_date");
         b.setPublishDate(pd == null ? null : pd.toLocalDate().toString());
+        b.setSynopsis(rs.getString("synopsis"));
+        b.setCallNumber(rs.getString("call_number"));
+        b.setShelf(rs.getString("shelf"));
+        b.setLanguage(rs.getString("book_language"));
+        b.setPages(optInt(rs, "page_count"));
+        b.setCover(rs.getBytes("cover"));
         return b;
+    }
+
+    @Override
+    public Book findById(int id) {
+        return queryOne(BASE_SELECT + " WHERE b.book_id = ?", id);
     }
 
     /* ---------------- 条件查询 ---------------- */
@@ -67,14 +78,15 @@ public class BookDaoImpl extends AbstractDao<Book> implements BookDao {
     /** 拼接 WHERE 子句，参数按出现顺序放进 params */
     private String buildWhere(BookQuery q, List<Object> params) {
         StringBuilder where = new StringBuilder(" WHERE 1 = 1");
-        String pattern = LikePattern.toLike(q.getKeyword());
-        if (pattern != null) {
-            // 用 LOWER 统一大小写语义：MySQL 默认排序规则不区分大小写，H2 区分，
-            // 若不处理，"java*" 在 H2 上查不到《Java 编程思想》
-            where.append(" AND (LOWER(b.title) LIKE LOWER(?) OR LOWER(b.author) LIKE LOWER(?) "
-                    + "OR LOWER(b.publisher) LIKE LOWER(?) OR LOWER(b.isbn) LIKE LOWER(?))");
-            for (int i = 0; i < 4; i++) {
-                params.add(pattern);
+        String keyword = q.getKeyword();
+        if (keyword != null && !keyword.isBlank()) {
+            if (q.isFuzzy()) {
+                appendFuzzy(where, params, keyword);
+            } else {
+                where.append(" AND (LOWER(b.title) = LOWER(?) OR LOWER(b.author) = LOWER(?) "
+                        + "OR LOWER(b.publisher) = LOWER(?) OR LOWER(b.isbn) = LOWER(?) "
+                        + "OR LOWER(b.call_number) = LOWER(?))");
+                for (int i = 0; i < 5; i++) params.add(keyword.strip());
             }
         }
         if (q.getCategoryId() != null) {
@@ -84,7 +96,25 @@ public class BookDaoImpl extends AbstractDao<Book> implements BookDao {
         if (q.isOnlyAvailable()) {
             where.append(" AND b.available_count > 0");
         }
+        if (q.isOnlyBorrowedOut()) where.append(" AND b.available_count = 0");
         return where.toString();
+    }
+
+    private void appendFuzzy(StringBuilder where, List<Object> params, String keyword) {
+        // 多词之间用 AND，同一词可以命中任一书目字段。
+        for (String term : LikePattern.terms(keyword)) {
+            String pattern = LikePattern.toLike(term);
+            where.append(" AND (LOWER(b.title) LIKE LOWER(?) OR LOWER(b.author) LIKE LOWER(?) "
+                    + "OR LOWER(b.publisher) LIKE LOWER(?) OR LOWER(b.isbn) LIKE LOWER(?) "
+                    + "OR LOWER(b.call_number) LIKE LOWER(?)");
+            params.add(LikePattern.titlePattern(term));
+            for (int i = 0; i < 4; i++) params.add(pattern);
+            if (term.matches("[0-9][0-9Xx-]*")) {
+                where.append(" OR LOWER(REPLACE(REPLACE(b.isbn, '-', ''), ' ', '')) LIKE LOWER(?)");
+                params.add(LikePattern.toLike(term.replace("-", "")));
+            }
+            where.append(")");
+        }
     }
 
     @Override
@@ -93,7 +123,18 @@ public class BookDaoImpl extends AbstractDao<Book> implements BookDao {
         String where = buildWhere(q, params);
         String column = SORT_COLUMNS.getOrDefault(q.getSortField(), "b.book_id");
         String direction = q.isAscending() ? "ASC" : "DESC";
-        String sql = BASE_SELECT + where + " ORDER BY " + column + " " + direction + " LIMIT ? OFFSET ?";
+        String priority = "";
+        String keyword = q.getKeyword();
+        if (q.isFuzzy() && "book_id".equals(q.getSortField()) && keyword != null && !keyword.isBlank()
+                && !LikePattern.hasWildcard(keyword)) {
+            priority = "CASE WHEN LOWER(b.isbn) = LOWER(?) OR LOWER(b.title) = LOWER(?) THEN 0 "
+                    + "WHEN LOWER(b.title) LIKE LOWER(?) THEN 1 ELSE 2 END, ";
+            params.add(keyword.strip());
+            params.add(keyword.strip());
+            params.add(LikePattern.toLike(keyword.strip()));
+        }
+        String sql = BASE_SELECT + where + " ORDER BY " + priority + column + " " + direction
+                + " LIMIT ? OFFSET ?";
         params.add(q.getPageSize());
         params.add(q.offset());
         return query(sql, params.toArray());
@@ -132,10 +173,12 @@ public class BookDaoImpl extends AbstractDao<Book> implements BookDao {
     @Override
     public int insert(Book b) {
         String sql = "INSERT INTO t_book (isbn, title, author, publisher, category_id, price, "
-                + "total_count, available_count, publish_date) VALUES (?,?,?,?,?,?,?,?,?)";
+                + "total_count, available_count, publish_date, synopsis, call_number, shelf, "
+                + "book_language, page_count, cover) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
         int id = insertReturnKey(sql, b.getIsbn(), b.getTitle(), b.getAuthor(), b.getPublisher(),
                 b.getCategoryId(), b.getPrice() == null ? BigDecimal.ZERO : b.getPrice(),
-                b.getTotalCount(), b.getAvailableCount(), blankToNull(b.getPublishDate()));
+                b.getTotalCount(), b.getAvailableCount(), blankToNull(b.getPublishDate()),
+                b.getSynopsis(), b.getCallNumber(), b.getShelf(), b.getLanguage(), b.getPages(), b.getCover());
         b.setBookId(id);
         return id;
     }
@@ -143,10 +186,12 @@ public class BookDaoImpl extends AbstractDao<Book> implements BookDao {
     @Override
     public int update(Book b) {
         String sql = "UPDATE t_book SET isbn=?, title=?, author=?, publisher=?, category_id=?, "
-                + "price=?, total_count=?, available_count=?, publish_date=? WHERE book_id=?";
+                + "price=?, total_count=?, available_count=?, publish_date=?, synopsis=?, "
+                + "call_number=?, shelf=?, book_language=?, page_count=?, cover=? WHERE book_id=?";
         return execute(sql, b.getIsbn(), b.getTitle(), b.getAuthor(), b.getPublisher(),
                 b.getCategoryId(), b.getPrice() == null ? BigDecimal.ZERO : b.getPrice(),
-                b.getTotalCount(), b.getAvailableCount(), blankToNull(b.getPublishDate()), b.getBookId());
+                b.getTotalCount(), b.getAvailableCount(), blankToNull(b.getPublishDate()),
+                b.getSynopsis(), b.getCallNumber(), b.getShelf(), b.getLanguage(), b.getPages(), b.getCover(), b.getBookId());
     }
 
     private String blankToNull(String s) {

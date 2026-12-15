@@ -1,5 +1,6 @@
 package com.hznu.library.ui.swing;
 
+import com.hznu.library.util.BookCovers;
 import com.hznu.library.entity.Book;
 import com.hznu.library.entity.Category;
 import com.hznu.library.entity.User;
@@ -13,7 +14,6 @@ import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
-import java.math.BigDecimal;
 import java.util.List;
 
 /**
@@ -25,23 +25,30 @@ public class BooksPanel extends JPanel implements MainFrame.Refreshable {
     private static final int PAGE_SIZE = 10;
 
     private final MainFrame frame;
-    private final User session;
     private final BookService bookService = new BookService();
 
-    private final Widgets.Field keywordField = new Widgets.Field("书名 / 作者 / ISBN（支持 * 与 ?）", 24);
+    private final Widgets.Field keywordField = new Widgets.Field("书名 / 作者 / ISBN / 索书号", 24);
+    private final JCheckBox fuzzy = new JCheckBox("模糊匹配", true);
     private final Widgets.Select categorySelect = new Widgets.Select("全部分类");
     private final Widgets.Select statusSelect = new Widgets.Select("全部状态", "仅在架", "仅借完");
     private final BookModel model = new BookModel();
-    private final Widgets.Table table = new Widgets.Table(model);
+    private final Widgets.Table table = new Widgets.Table(model) {
+        @Override public String getToolTipText(MouseEvent e) {
+            Book b = model.getRow(rowAtPoint(e.getPoint()));
+            if (b == null) return null;
+            if (columnAtPoint(e.getPoint()) <= 1) {
+                return "查看《" + b.getTitle() + "》详情  " + (b.getAuthor() == null ? "" : b.getAuthor());
+            }
+            return super.getToolTipText(e);
+        }
+    };
     private final Widgets.Pager pager = new Widgets.Pager();
-    private final JLabel emptyHint = new JLabel("未找到匹配的图书，试试 java* 写法", SwingConstants.CENTER);
 
     private List<Category> categories = List.of();
     private BookQuery query = new BookQuery().setPageSize(PAGE_SIZE);
 
     public BooksPanel(MainFrame frame, User session) {
         this.frame = frame;
-        this.session = session;
         setOpaque(false);
         setLayout(new BorderLayout(0, 14));
         setBorder(new EmptyBorder(16, 24, 16, 24));
@@ -49,28 +56,48 @@ public class BooksPanel extends JPanel implements MainFrame.Refreshable {
         add(buildFilterBar(), BorderLayout.NORTH);
 
         Widgets.Card card = new Widgets.Card(new BorderLayout());
-        table.getColumnModel().getColumn(0).setPreferredWidth(58);
-        table.getColumnModel().getColumn(1).setPreferredWidth(136);
-        table.getColumnModel().getColumn(2).setPreferredWidth(250);
-        table.getColumnModel().getColumn(3).setPreferredWidth(140);
-        table.getColumnModel().getColumn(4).setPreferredWidth(80);
-        table.getColumnModel().getColumn(5).setPreferredWidth(76);
-        table.getColumnModel().getColumn(6).setPreferredWidth(56);
-        table.getColumnModel().getColumn(7).setPreferredWidth(76);
+        table.setRowHeight(86);
+        table.setFocusable(true);
+        table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        table.getTableHeader().setReorderingAllowed(false);
+        table.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        int[] widths = {78, 230, 148, 145, 92, 100, 90};
+        for (int i = 0; i < widths.length; i++) {
+            table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
+        }
+        table.getColumnModel().getColumn(0).setMinWidth(72);
+        table.getColumnModel().getColumn(2).setMinWidth(130);
+        table.getColumnModel().getColumn(5).setMinWidth(92);
+        table.getColumnModel().getColumn(0).setCellRenderer(new javax.swing.table.DefaultTableCellRenderer() {
+            @Override public Component getTableCellRendererComponent(JTable t, Object value, boolean selected,
+                    boolean focus, int row, int col) {
+                super.getTableCellRendererComponent(t, value, selected, focus, row, col);
+                setBackground(selected ? Theme.PRIMARY_BG : row % 2 == 0 ? Color.WHITE : Theme.ROW_ALT);
+                return this;
+            }
+
+            @Override protected void setValue(Object icon) {
+                setHorizontalAlignment(CENTER);
+                setIcon((Icon) icon);
+            }
+        });
+        table.getColumnModel().getColumn(1).setCellRenderer(new TitleCell());
         table.addMouseListener(new MouseAdapter() {
-            @Override
-            public void mouseClicked(MouseEvent e) {
-                if (e.getClickCount() == 2 && frame.isAdmin()) {
-                    openEditor(model.getRow(table.getSelectedRow()));
+            @Override public void mouseClicked(MouseEvent e) {
+                if (SwingUtilities.isLeftMouseButton(e) && e.getClickCount() == 1) {
+                    showDetails(table.rowAtPoint(e.getPoint()));
                 }
+            }
+        });
+        table.getInputMap().put(KeyStroke.getKeyStroke("ENTER"), "details");
+        table.getActionMap().put("details", new AbstractAction() {
+            @Override public void actionPerformed(java.awt.event.ActionEvent e) {
+                showDetails(table.getSelectedRow());
             }
         });
         card.add(Widgets.scroll(table), BorderLayout.CENTER);
         card.add(pager, BorderLayout.SOUTH);
         add(card, BorderLayout.CENTER);
-
-        emptyHint.setFont(Theme.BODY);
-        emptyHint.setForeground(Theme.MUTED);
 
         pager.setListener(page -> {
             query.setPage(page);
@@ -79,15 +106,32 @@ public class BooksPanel extends JPanel implements MainFrame.Refreshable {
     }
 
     private JPanel buildFilterBar() {
-        Widgets.Card bar = new Widgets.Card(new BorderLayout());
-        bar.setPreferredSize(new Dimension(0, 62));
-        bar.setBorder(new EmptyBorder(14, 16, 14, 16));
-
-        JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
+        JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         left.setOpaque(false);
-        keywordField.setPreferredSize(new Dimension(240, 34));
+        keywordField.setPreferredSize(new Dimension(218, 34));
+        keywordField.setToolTipText("可输入部分书名、作者、出版社、ISBN 或索书号，例如 红梦、Java 思想、红楼 曹雪芹");
         keywordField.addActionListener(e -> doSearch());
         left.add(keywordField);
+        fuzzy.setOpaque(false);
+        fuzzy.setFont(Theme.SMALL);
+        fuzzy.setForeground(Theme.TEXT);
+        fuzzy.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        fuzzy.setToolTipText("关闭后完整匹配书名、作者、出版社、ISBN 或索书号，不区分英文大小写");
+        fuzzy.setIcon(new Icon() {
+            public int getIconWidth() { return 32; }
+            public int getIconHeight() { return 18; }
+            public void paintIcon(Component c, Graphics graphics, int x, int y) {
+                Graphics2D g = (Graphics2D) graphics.create();
+                Theme.aa(g);
+                g.setColor(fuzzy.isSelected() ? Theme.PRIMARY : new Color(0x89999C));
+                g.fillRoundRect(x, y, 32, 18, 18, 18);
+                g.setColor(Color.WHITE);
+                g.fillOval(x + (fuzzy.isSelected() ? 16 : 2), y + 2, 14, 14);
+                g.dispose();
+            }
+        });
+        fuzzy.addActionListener(e -> doSearch());
+        left.add(fuzzy);
         categorySelect.setPreferredSize(new Dimension(108, 34));
         left.add(categorySelect);
         statusSelect.setPreferredSize(new Dimension(100, 34));
@@ -100,7 +144,6 @@ public class BooksPanel extends JPanel implements MainFrame.Refreshable {
         reset.setPreferredSize(new Dimension(68, 34));
         reset.addActionListener(e -> doReset());
         left.add(reset);
-        bar.add(left, BorderLayout.WEST);
 
         JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
         right.setOpaque(false);
@@ -124,21 +167,22 @@ public class BooksPanel extends JPanel implements MainFrame.Refreshable {
             right.add(edit);
             right.add(del);
         }
-        bar.add(right, BorderLayout.EAST);
-        return bar;
+        return Widgets.toolbar(left, right);
     }
 
     private void doSearch() {
-        query = new BookQuery(keywordField.getText())
+        query = new BookQuery(keywordField.getText()).setFuzzy(fuzzy.isSelected())
                 .setPageSize(PAGE_SIZE)
                 .setPage(1);
         int idx = categorySelect.getSelectedIndex();
         query.setCategoryId(idx <= 0 ? null : categories.get(idx - 1).getCategoryId());
         query.setOnlyAvailable(statusSelect.getSelectedIndex() == 1);
+        query.setOnlyBorrowedOut(statusSelect.getSelectedIndex() == 2);
         load();
     }
 
     private void doReset() {
+        fuzzy.setSelected(true);
         keywordField.setText("");
         categorySelect.setSelectedIndex(0);
         statusSelect.setSelectedIndex(0);
@@ -161,6 +205,11 @@ public class BooksPanel extends JPanel implements MainFrame.Refreshable {
                 items[i + 1] = categories.get(i).getName();
             }
             categorySelect.setItems(items);
+            for (int i = 0; i < categories.size(); i++) {
+                if (java.util.Objects.equals(categories.get(i).getCategoryId(), query.getCategoryId())) {
+                    categorySelect.setSelectedIndex(i + 1);
+                }
+            }
         } catch (DataAccessException e) {
             frame.status().err("读取分类失败：" + e.getMessage());
         }
@@ -168,19 +217,12 @@ public class BooksPanel extends JPanel implements MainFrame.Refreshable {
 
     private void load() {
         try {
-            List<Book> list = bookService.search(query);
-            model.setRows(list);
             int total = bookService.count(query);
             int totalPages = Math.max(1, (int) Math.ceil(total / (double) PAGE_SIZE));
+            query.setPage(Math.min(query.getPage(), totalPages));
+            model.setRows(bookService.search(query));
             pager.update(query.getPage(), totalPages, total);
-            boolean empty = list.isEmpty();
-            table.setVisible(!empty);
-            if (empty) {
-                if (table.getParent() != null && table.getParent().getParent() instanceof JViewport) {
-                    // 空结果时用提示替代表格
-                }
-            }
-            frame.status().ok("查询完成，共 " + total + " 条");
+            frame.status().ok((query.isFuzzy() ? "模糊匹配" : "精确匹配") + " · 共 " + total + " 条");
         } catch (DataAccessException e) {
             frame.status().err("查询失败：" + e.getMessage());
         }
@@ -218,23 +260,65 @@ public class BooksPanel extends JPanel implements MainFrame.Refreshable {
 
     /* ---------------- 表格模型 ---------------- */
 
-    private static final class BookModel extends Widgets.ListModel<Book> {
-        @Override
-        protected String[] columns() {
-            return new String[]{"编号", "ISBN", "书名", "作者", "分类", "可借", "总数", "状态"};
+    private void showDetails(int row) {
+        Book book = model.getRow(row);
+        if (book == null) return;
+        BookDetailDialog.open(frame, book.getBookId(), frame.isAdmin() ? () -> openEditor(book) : null);
+    }
+
+    private final class TitleCell extends JPanel implements javax.swing.table.TableCellRenderer {
+        private final JLabel title = new JLabel();
+        private final JLabel author = new JLabel();
+
+        TitleCell() {
+            super(new GridLayout(2, 1, 0, 4));
+            setBorder(new EmptyBorder(16, 9, 16, 9));
+            title.setFont(Theme.H2);
+            title.setForeground(Theme.PRIMARY);
+            title.setVerticalAlignment(SwingConstants.BOTTOM);
+            author.setFont(Theme.SMALL);
+            author.setForeground(Theme.MUTED);
+            author.setVerticalAlignment(SwingConstants.TOP);
+            for (JLabel label : new JLabel[]{title, author}) {
+                label.putClientProperty("html.disable", true);
+                add(label);
+            }
         }
 
-        @Override
-        protected Object cell(Book b, int column) {
+        @Override public Component getTableCellRendererComponent(JTable t, Object value,
+                boolean selected, boolean focus, int row, int column) {
+            Book b = model.getRow(row);
+            title.setText(b.getTitle());
+            author.setText(b.getAuthor() == null || b.getAuthor().isBlank() ? "作者未著录" : b.getAuthor());
+            setBackground(selected ? Theme.PRIMARY_BG : row % 2 == 0 ? Color.WHITE : Theme.ROW_ALT);
+            return this;
+        }
+    }
+
+    private static final class BookModel extends Widgets.ListModel<Book> {
+        private List<ImageIcon> covers = List.of();
+
+        @Override public void setRows(List<Book> books) {
+            covers = books.stream().map(b -> new ImageIcon(BookCovers.preview(b, 48, 68))).toList();
+            super.setRows(books);
+        }
+
+        @Override public Object getValueAt(int row, int column) {
+            return column == 0 ? covers.get(row) : super.getValueAt(row, column);
+        }
+
+        @Override protected String[] columns() {
+            return new String[]{"封面", "书名 / 作者", "ISBN", "出版社", "分类", "可借 / 总数", "状态"};
+        }
+
+        @Override protected Object cell(Book b, int column) {
             return switch (column) {
-                case 0 -> String.valueOf(b.getBookId());
-                case 1 -> b.getIsbn();
-                case 2 -> b.getTitle();
-                case 3 -> b.getAuthor() == null ? "" : b.getAuthor();
-                case 4 -> b.getCategoryName() == null ? "-" : b.getCategoryName();
+                case 1 -> b.getTitle();
+                case 2 -> b.getIsbn();
+                case 3 -> b.getPublisher();
+                case 4 -> b.getCategoryName() == null ? "—" : b.getCategoryName();
                 case 5 -> b.getAvailableCount() + " / " + b.getTotalCount();
-                case 6 -> String.valueOf(b.getTotalCount());
-                case 7 -> b.isAvailable() ? "在架" : "已借完";
+                case 6 -> b.isAvailable() ? "在架" : "已借完";
                 default -> "";
             };
         }

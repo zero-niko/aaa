@@ -5,10 +5,23 @@ package com.hznu.library.service;
  */
 public class BookQuery {
 
-    /** 关键词：书名 / 作者 / 出版社 / ISBN 任一命中即可，支持 * 与 ? 通配符 */
+    /** 关键词：书名、作者、出版社、ISBN、索书号，支持空格组合和通配符 */
     private String keyword;
+    private boolean fuzzy = true;
+
+    public boolean isFuzzy() { return fuzzy; }
+
+    public BookQuery setFuzzy(boolean value) {
+        fuzzy = value;
+        return this;
+    }
+
     private Integer categoryId;
     private boolean onlyAvailable;
+    private boolean onlyBorrowedOut;
+
+    public boolean isOnlyBorrowedOut() { return onlyBorrowedOut; }
+    public void setOnlyBorrowedOut(boolean value) { onlyBorrowedOut = value; }
     private String sortField = "book_id";
     private boolean ascending = true;
     private int page = 1;

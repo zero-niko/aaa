@@ -128,7 +128,7 @@ public class BorrowRecordDaoImpl extends AbstractDao<BorrowRecord> implements Bo
 
     @Override
     public List<Map<String, Object>> rankTop(int limit) {
-        String sql = "SELECT b.title AS title, COUNT(r.record_id) AS cnt "
+        String sql = "SELECT b.book_id AS book_id, b.title AS title, COUNT(r.record_id) AS cnt "
                 + "FROM t_borrow_record r JOIN t_book b ON b.book_id = r.book_id "
                 + "GROUP BY b.book_id, b.title ORDER BY cnt DESC LIMIT ?";
         return rows(sql, limit);

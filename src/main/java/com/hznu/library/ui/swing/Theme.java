@@ -17,21 +17,21 @@ public final class Theme {
     }
 
     /* ---------------- 配色 ---------------- */
-    public static final Color BG = new Color(0xF3F5F9);
+    public static final Color BG = new Color(0xF1F5F4);
     public static final Color CARD = Color.WHITE;
-    public static final Color BORDER = new Color(0xE4E9F0);
-    public static final Color TEXT = new Color(0x1F2A37);
-    public static final Color MUTED = new Color(0x6B7785);
-    public static final Color PRIMARY = new Color(0x1565C0);
-    public static final Color PRIMARY_DK = new Color(0x1A237E);
-    public static final Color PRIMARY_BG = new Color(0xEAF2FB);
-    public static final Color ACCENT = new Color(0x00897B);
+    public static final Color BORDER = new Color(0xD9E4E1);
+    public static final Color TEXT = new Color(0x172F31);
+    public static final Color MUTED = new Color(0x576E71);
+    public static final Color PRIMARY = new Color(0x08776B);
+    public static final Color PRIMARY_DK = new Color(0x08554E);
+    public static final Color PRIMARY_BG = new Color(0xE0F3ED);
+    public static final Color ACCENT = new Color(0x2365AC);
     public static final Color WARN = new Color(0xC77700);
     public static final Color DANGER = new Color(0xC62828);
     public static final Color SUCCESS = new Color(0x0F7B5F);
-    public static final Color SIDEBAR = new Color(0x16233C);
-    public static final Color SIDEBAR_TXT = new Color(0xAEB9CC);
-    public static final Color SIDEBAR_ACTIVE = new Color(0x22314F);
+    public static final Color SIDEBAR = new Color(0x102F32);
+    public static final Color SIDEBAR_TXT = new Color(0xB4CFCE);
+    public static final Color SIDEBAR_ACTIVE = new Color(0x205052);
     public static final Color ROW_ALT = new Color(0xFAFBFD);
 
     /* ---------------- 字体 ---------------- */
@@ -43,12 +43,12 @@ public final class Theme {
 
     public static final Font H1 = font(21, Font.BOLD);
     public static final Font H2 = font(14, Font.BOLD);
-    public static final Font H3 = font(13, Font.BOLD);
+    public static final Font H3 = font(15, Font.BOLD);
     public static final Font BODY = font(12.5f, Font.PLAIN);
     public static final Font SMALL = font(11.5f, Font.PLAIN);
-    public static final Font TINY = font(10.5f, Font.PLAIN);
+    public static final Font TINY = font(12, Font.PLAIN);
     public static final Font KPI = font(27, Font.BOLD);
-    public static final Font BTN = font(12, Font.BOLD);
+    public static final Font BTN = font(13, Font.BOLD);
 
     /** 开启抗锯齿：所有自绘组件都要调用 */
     public static void aa(Graphics2D g) {

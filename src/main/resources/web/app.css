@@ -377,3 +377,46 @@ tbody tr:last-child td { border-bottom: 0; }
   .side-foot { display: none; }
   .login-brand { display: none; }
 }
+
+/* 馆藏检索与图书详情 */
+.catalog-row { cursor: pointer; }
+.cover-thumb { display:block; object-fit:contain; box-shadow:0 2px 5px #1232; }
+.book-link { font: inherit; font-weight:600; color:var(--primary); background:none; border:none;
+  padding:0; text-align:left; cursor:pointer; overflow-wrap:anywhere; }
+.book-link:hover, .book-link:focus-visible { text-decoration:underline; }
+.catalog-author { margin-top:5px; color:var(--muted); font-size:12px; }
+.modal-box { max-height:calc(100dvh - 40px); overflow:auto; min-width:0; }
+.modal-box:has(.book-detail, .cover-edit) { width:min(714px, calc(100vw - 40px)); }
+.book-detail { display:grid; grid-template-columns:194px minmax(0,1fr); gap:26px; }
+.book-detail aside { background:#f1f6f6; border-radius:10px; padding:16px;
+  text-align:center; color:var(--muted); font-size:13px; }
+.book-detail img { display:block; width:100%; aspect-ratio:5/7; object-fit:contain; box-shadow:0 4px 12px #17343120; }
+.book-detail strong { color:#08776b; display:block; margin:16px 0 6px; font-size:15px; }
+.book-detail small { display:block; margin-top:14px; }
+.book-detail section { overflow-wrap:anywhere; }
+.book-detail h3 { font-size:22px; }
+.book-detail dl { display:grid; grid-template-columns:76px 1fr; gap:8px; font-size:14px; }
+.book-detail dt { color:var(--muted); }
+.book-detail dd { margin:0; min-width:0; }
+.book-detail h4 { margin:18px 0 6px; }
+.book-detail p { white-space:pre-wrap; line-height:1.8; font-size:14px; margin:0; }
+.cover-edit { display:flex; gap:16px; align-items:center; }
+.cover-edit img { width:72px; height:100px; object-fit:contain; }
+.cover-edit .field, .form-grid .field { min-width:0; }
+.cover-edit button { align-self:flex-start; }
+#fIntro { font:inherit; height:auto; resize:vertical; padding:8px; }
+@media (max-width:600px) {
+  .book-detail, .form-grid { grid-template-columns:minmax(0,1fr); }
+  .book-detail img { width:108px; margin:auto; }
+  .modal-box { padding:16px; }
+  .cover-edit { flex-wrap:wrap; }
+}
+
+.fuzzy-switch { display:flex; align-items:center; gap:6px; cursor:pointer; white-space:nowrap; font-size:13px; }
+.fuzzy-switch input { appearance:none; margin:0; width:32px; height:18px; border-radius:12px;
+  background:#89999c; cursor:pointer; padding:2px; }
+.fuzzy-switch input::before { content:""; display:block; width:14px; height:14px;
+  background:white; border-radius:50%; }
+.fuzzy-switch input:checked { background:var(--primary); }
+.fuzzy-switch input:checked::before { transform:translateX(14px); }
+.card-head:has(.fuzzy-switch) { flex-wrap:wrap; gap:10px; }

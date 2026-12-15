@@ -52,8 +52,9 @@ public class MainFrame extends JFrame {
         this.session = session;
         setTitle("图书管理系统 · " + session.displayName());
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        setSize(1240, 800);
-        setMinimumSize(new Dimension(1120, 700));
+        Rectangle area = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+        setMinimumSize(new Dimension(Math.min(1024, area.width), Math.min(620, area.height)));
+        setSize(Math.min(1280, area.width), Math.min(820, area.height));
         setLocationRelativeTo(null);
 
         buildPages();
@@ -76,13 +77,13 @@ public class MainFrame extends JFrame {
     private void buildPages() {
         content.setOpaque(false);
         if (isAdmin()) {
-            pages.add(new Page("工作台", "今日概览与待办提醒", 0, new DashboardPanel(this, session)));
-            pages.add(new Page("图书管理", "馆藏检索 · 支持 * 与 ? 通配符", 1, new BooksPanel(this, session)));
+            pages.add(new Page("工作台", "馆藏与借阅概览", 0, new DashboardPanel(this, session)));
+            pages.add(new Page("图书管理", "关闭模糊匹配可精确查询 · 单击图书查看详情", 1, new BooksPanel(this, session)));
             pages.add(new Page("借阅办理", "借出与归还办理", 2, new BorrowPanel(this, session)));
             pages.add(new Page("读者管理", "读者档案与借阅权限", 3, new ReadersPanel(this, session)));
             pages.add(new Page("统计报表", "借阅排行与分类统计", 4, new StatsPanel(this, session)));
         } else {
-            pages.add(new Page("图书查询", "馆藏检索 · 支持 * 与 ? 通配符", 1, new BooksPanel(this, session)));
+            pages.add(new Page("图书查询", "关闭模糊匹配可精确查询 · 单击图书查看详情", 1, new BooksPanel(this, session)));
             pages.add(new Page("我的借阅", "当前借阅与历史记录", 2, new BorrowPanel(this, session)));
         }
         for (int i = 0; i < pages.size(); i++) {
@@ -112,31 +113,18 @@ public class MainFrame extends JFrame {
         JPanel brand = new JPanel(new BorderLayout(10, 0));
         brand.setOpaque(false);
         brand.setBorder(new EmptyBorder(20, 20, 20, 20));
-        JLabel mark = new JLabel("图", SwingConstants.CENTER) {
-            @Override
-            protected void paintComponent(Graphics g0) {
-                Graphics2D g = (Graphics2D) g0.create();
-                Theme.aa(g);
-                g.setColor(Theme.PRIMARY);
-                g.fillRoundRect(0, 0, getWidth(), getHeight(), 9, 9);
-                g.dispose();
-                super.paintComponent(g0);
-            }
-        };
-        mark.setForeground(Color.WHITE);
-        mark.setFont(Theme.font(15, Font.BOLD));
-        mark.setPreferredSize(new Dimension(32, 32));
+        JLabel mark = Widgets.logo(36);
         brand.add(mark, BorderLayout.WEST);
 
         JPanel brandText = new JPanel();
         brandText.setOpaque(false);
         brandText.setLayout(new BoxLayout(brandText, BoxLayout.Y_AXIS));
         JLabel n1 = new JLabel("图书管理系统");
-        n1.setFont(Theme.font(13, Font.BOLD));
+        n1.setFont(Theme.font(15, Font.BOLD));
         n1.setForeground(Color.WHITE);
-        JLabel n2 = new JLabel("LIBRARY MS");
+        JLabel n2 = new JLabel("LIBRARY");
         n2.setFont(Theme.font(9, Font.PLAIN));
-        n2.setForeground(new Color(0x7F8CA6));
+        n2.setForeground(new Color(0x96BAB7));
         brandText.add(n1);
         brandText.add(Box.createVerticalStrut(2));
         brandText.add(n2);
@@ -154,7 +142,7 @@ public class MainFrame extends JFrame {
             NavItem item = new NavItem(i, p.icon, p.title);
             navItems.add(item);
             menu.add(item);
-            menu.add(Box.createVerticalStrut(2));
+            menu.add(Box.createVerticalStrut(6));
         }
         menuWrap.add(menu, BorderLayout.NORTH);
         side.add(menuWrap, BorderLayout.CENTER);
@@ -168,7 +156,7 @@ public class MainFrame extends JFrame {
             protected void paintComponent(Graphics g0) {
                 Graphics2D g = (Graphics2D) g0.create();
                 Theme.aa(g);
-                g.setColor(new Color(0x2C3E60));
+                g.setColor(new Color(0x245451));
                 g.fillOval(0, 0, getWidth(), getHeight());
                 g.dispose();
                 super.paintComponent(g0);
@@ -188,14 +176,14 @@ public class MainFrame extends JFrame {
         name.setForeground(Color.WHITE);
         JLabel role = new JLabel(session.roleLabel());
         role.setFont(Theme.TINY);
-        role.setForeground(new Color(0x7F8CA6));
+        role.setForeground(new Color(0x96BAB7));
         userBox.add(name);
         userBox.add(role);
         foot.add(userBox, BorderLayout.CENTER);
 
         JLabel logout = new JLabel("退出");
         logout.setFont(Theme.TINY);
-        logout.setForeground(new Color(0x8FA0BD));
+        logout.setForeground(new Color(0xB4CFCE));
         logout.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
         logout.addMouseListener(new MouseAdapter() {
             @Override
@@ -236,7 +224,13 @@ public class MainFrame extends JFrame {
         userLabel.setText(session.displayName());
         userLabel.setFont(Theme.SMALL);
         userLabel.setForeground(Theme.MUTED);
-        right.add(userLabel);
+        if (isAdmin()) {
+            Widgets.Btn quick = new Widgets.Btn("办理借阅", true, Theme.PRIMARY);
+            quick.addActionListener(e -> select(2));
+            right.add(quick);
+        } else {
+            right.add(userLabel);
+        }
         Widgets.Btn pwdBtn = new Widgets.Btn("修改密码", false, null);
         pwdBtn.setPreferredSize(new Dimension(88, 32));
         pwdBtn.addActionListener(e -> new PasswordDialog(this, session).setVisible(true));
@@ -278,14 +272,14 @@ public class MainFrame extends JFrame {
             setOpaque(false);
             setLayout(new BorderLayout(11, 0));
             setBorder(new EmptyBorder(0, 14, 0, 10));
-            setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
-            setPreferredSize(new Dimension(188, 40));
+            setMaximumSize(new Dimension(Integer.MAX_VALUE, 46));
+            setPreferredSize(new Dimension(188, 46));
             setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
             icon = new Widgets.NavIcon(iconKind, Theme.SIDEBAR_TXT);
             iconLabel = new JLabel(icon);
-            iconLabel.setPreferredSize(new Dimension(18, 40));
+            iconLabel.setPreferredSize(new Dimension(18, 46));
             JLabel textLabel = new JLabel(text);
-            textLabel.setFont(Theme.font(12.5f, Font.PLAIN));
+            textLabel.setFont(Theme.font(14, Font.PLAIN));
             textLabel.setForeground(Theme.SIDEBAR_TXT);
             add(iconLabel, BorderLayout.WEST);
             add(textLabel, BorderLayout.CENTER);
@@ -312,7 +306,7 @@ public class MainFrame extends JFrame {
             Color fg = a ? Color.WHITE : Theme.SIDEBAR_TXT;
             for (Component c : getComponents()) {
                 c.setForeground(fg);
-                c.setFont(a ? Theme.font(12.5f, Font.BOLD) : Theme.font(12.5f, Font.PLAIN));
+                c.setFont(a ? Theme.font(12.5f, Font.BOLD) : Theme.font(14, Font.PLAIN));
             }
             icon.setColor(fg);
             repaint();
@@ -325,10 +319,10 @@ public class MainFrame extends JFrame {
             if (active) {
                 g.setColor(Theme.SIDEBAR_ACTIVE);
                 g.fillRoundRect(0, 0, getWidth(), getHeight(), 8, 8);
-                g.setColor(Theme.PRIMARY);
+                g.setColor(new Color(0x80E2C3));
                 g.fillRoundRect(0, 8, 3, getHeight() - 16, 3, 3);
             } else if (getMousePosition() != null) {
-                g.setColor(new Color(0x1E2C48));
+                g.setColor(new Color(0x183F42));
                 g.fillRoundRect(0, 0, getWidth(), getHeight(), 8, 8);
             }
             g.dispose();

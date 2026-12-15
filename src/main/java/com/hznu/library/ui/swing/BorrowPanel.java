@@ -5,7 +5,6 @@ import com.hznu.library.entity.BorrowRecord;
 import com.hznu.library.entity.User;
 import com.hznu.library.exception.BizException;
 import com.hznu.library.exception.DataAccessException;
-import com.hznu.library.service.BookQuery;
 import com.hznu.library.service.BookService;
 import com.hznu.library.service.BorrowService;
 
@@ -48,8 +47,11 @@ public class BorrowPanel extends JPanel implements MainFrame.Refreshable {
         model = new BorrowModel(frame.isAdmin());
         table = new Widgets.Table(model);
         table.getColumnModel().getColumn(0).setPreferredWidth(76);
+        if (frame.isAdmin()) table.getColumnModel().getColumn(1).setMinWidth(102);
         int bookCol = frame.isAdmin() ? 2 : 1;
-        table.getColumnModel().getColumn(bookCol).setPreferredWidth(250);
+        table.getColumnModel().getColumn(bookCol).setPreferredWidth(205);
+        table.getColumnModel().getColumn(bookCol + 1).setMinWidth(100);
+        table.getColumnModel().getColumn(bookCol + 2).setMinWidth(100);
         int actionColumn = model.getColumnCount() - 1;
         table.addMouseListener(new MouseAdapter() {
             @Override
@@ -59,7 +61,9 @@ public class BorrowPanel extends JPanel implements MainFrame.Refreshable {
                 if (row < 0) {
                     return;
                 }
-                if (e.getClickCount() == 1 && col == actionColumn) {
+                if (col == bookCol && SwingUtilities.isLeftMouseButton(e)) {
+                    BookDetailDialog.open(frame, model.getRow(row).getBookId(), null);
+                } else if (e.getClickCount() == 1 && col == actionColumn) {
                     doReturn(model.getRow(row));
                 } else if (e.getClickCount() == 2) {
                     doRenew(model.getRow(row));
@@ -72,7 +76,7 @@ public class BorrowPanel extends JPanel implements MainFrame.Refreshable {
         }
 
         Widgets.Card card = new Widgets.Card(new BorderLayout());
-        String hint = frame.isAdmin() ? "点“归还”办理归还 · 双击行续借" : "点“归还”办理归还 · 双击行续借";
+        String hint = "点书名查看详情 · 双击其他信息续借";
         card.add(Widgets.titled(frame.isAdmin() ? "在借记录" : "我的借阅", hint, Widgets.scroll(table)),
                 BorderLayout.CENTER);
         add(card, BorderLayout.CENTER);
@@ -80,13 +84,13 @@ public class BorrowPanel extends JPanel implements MainFrame.Refreshable {
 
     private JPanel buildForm() {
         Widgets.Card form = new Widgets.Card(new BorderLayout());
-        form.setPreferredSize(new Dimension(0, 132));
+        form.setPreferredSize(new Dimension(0, 146));
 
         JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 0));
         row.setOpaque(false);
         row.setBorder(new EmptyBorder(8, 16, 0, 16));
         readerField.setPreferredSize(new Dimension(190, 34));
-        bookField.setPreferredSize(new Dimension(330, 34));
+        bookField.setPreferredSize(new Dimension(285, 34));
         row.add(labeled("读者", readerField));
         row.add(labeled("图书", bookField));
 
@@ -103,7 +107,7 @@ public class BorrowPanel extends JPanel implements MainFrame.Refreshable {
     private JPanel labeled(String label, JComponent component) {
         JPanel p = new JPanel(new BorderLayout(0, 4));
         p.setOpaque(false);
-        if (label != null && !label.isBlank()) {
+        if (label != null && !label.isEmpty()) {
             JLabel l = new JLabel(label);
             l.setFont(Theme.TINY);
             l.setForeground(Theme.MUTED);
@@ -144,7 +148,7 @@ public class BorrowPanel extends JPanel implements MainFrame.Refreshable {
                 frame.status().err("该账号是管理员，不能借书");
                 return;
             }
-            Book book = resolveBook(bookText);
+            Book book = bookService.resolveForLoan(bookText);
             if (book == null) {
                 frame.status().err("未找到图书：" + bookText);
                 return;
@@ -159,17 +163,6 @@ public class BorrowPanel extends JPanel implements MainFrame.Refreshable {
         } catch (DataAccessException e) {
             frame.status().err("借书失败：" + e.getMessage());
         }
-    }
-
-    private Book resolveBook(String text) {
-        List<Book> list = bookService.search(new BookQuery(text).setPageSize(20));
-        if (list.isEmpty()) {
-            return null;
-        }
-        return list.stream()
-                .filter(b -> b.getIsbn() != null && b.getIsbn().equalsIgnoreCase(text))
-                .findFirst()
-                .orElse(list.get(0));
     }
 
     private void doReturn(BorrowRecord record) {

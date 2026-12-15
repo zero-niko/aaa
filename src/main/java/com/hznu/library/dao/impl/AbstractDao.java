@@ -107,6 +107,8 @@ public abstract class AbstractDao<T> implements BaseDao<T> {
             int idx = i + 1;
             if (v == null) {
                 ps.setObject(idx, null);
+            } else if (v instanceof byte[] bytes) {
+                ps.setBytes(idx, bytes);
             } else if (v instanceof LocalDate d) {
                 ps.setDate(idx, java.sql.Date.valueOf(d));
             } else if (v instanceof BigDecimal bd) {

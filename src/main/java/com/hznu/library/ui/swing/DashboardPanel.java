@@ -45,13 +45,28 @@ public class DashboardPanel extends JPanel implements MainFrame.Refreshable {
         kpis.add(overdueCard);
         add(kpis, BorderLayout.NORTH);
 
-        JPanel mid = new JPanel(new GridLayout(1, 2, 16, 0));
+        JPanel mid = new JPanel(null) {
+            @Override public void doLayout() {
+                int width = getWidth() - 16;
+                int split = (int) (width * .57);
+                getComponent(0).setBounds(0, 0, split, getHeight());
+                getComponent(1).setBounds(split + 16, 0, width - split, getHeight());
+            }
+        };
         mid.setOpaque(false);
 
         Widgets.Card recentCard = new Widgets.Card(new BorderLayout());
         recentTable.getColumnModel().getColumn(0).setPreferredWidth(120);
         recentTable.getColumnModel().getColumn(1).setPreferredWidth(190);
-        recentCard.add(Widgets.titled("最近借阅", "按借出日期倒序", Widgets.scroll(recentTable)),
+        recentTable.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override public void mouseClicked(java.awt.event.MouseEvent event) {
+                BorrowRecord record = recentModel.getRow(recentTable.rowAtPoint(event.getPoint()));
+                if (record != null && recentTable.columnAtPoint(event.getPoint()) == 1) {
+                    BookDetailDialog.open(frame, record.getBookId(), null);
+                }
+            }
+        });
+        recentCard.add(Widgets.titled("当前借阅", "最多显示 10 条", Widgets.scroll(recentTable)),
                 BorderLayout.CENTER);
         mid.add(recentCard);
 
@@ -66,11 +81,11 @@ public class DashboardPanel extends JPanel implements MainFrame.Refreshable {
     public void refresh() {
         try {
             copiesCard.setValue(String.valueOf(bookService.totalCopies()));
-            copiesCard.setNote("各书总册数之和");
+            copiesCard.setNote("含已借出的图书");
             activeCard.setValue(String.valueOf(borrowService.countActive()));
-            activeCard.setNote("借阅中 + 逾期");
+            activeCard.setNote("含逾期未还");
             todayCard.setValue(String.valueOf(borrowService.countToday()));
-            todayCard.setNote("按借出日期统计");
+            todayCard.setNote("今日累计借阅");
             List<BorrowRecord> overdue = borrowService.listOverdue();
             overdueCard.setValue(String.valueOf(overdue.size()));
             overdueCard.setNote(overdue.isEmpty() ? "暂无逾期" : "需催还");
@@ -94,33 +109,33 @@ public class DashboardPanel extends JPanel implements MainFrame.Refreshable {
 
         KpiCard(String label, String unit, Color tone) {
             super(new BorderLayout());
-            setBorder(new EmptyBorder(12, 18, 12, 16));
-            unitLabel = new JLabel(unit);
+            setBorder(new EmptyBorder(16, 18, 16, 16));
+            unitLabel = new JLabel("  " + unit);
             unitLabel.setFont(Theme.TINY);
             unitLabel.setForeground(Theme.MUTED);
 
-            JPanel top = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+            JPanel top = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
             top.setOpaque(false);
-            JLabel dot = new JLabel("●");
+            JLabel dot = new JLabel("●  ");
             dot.setFont(Theme.font(9, Font.PLAIN));
             dot.setForeground(tone);
             JLabel l = new JLabel(label);
-            l.setFont(Theme.SMALL);
+            l.setFont(Theme.BODY);
             l.setForeground(Theme.MUTED);
             top.add(dot);
             top.add(l);
             add(top, BorderLayout.NORTH);
 
-            JPanel mid = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+            JPanel mid = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 2));
             mid.setOpaque(false);
             valueLabel.setFont(Theme.KPI);
-            valueLabel.setForeground(Theme.TEXT);
+            valueLabel.setForeground(tone);
             mid.add(valueLabel);
             mid.add(unitLabel);
             add(mid, BorderLayout.CENTER);
 
             noteLabel.setFont(Theme.TINY);
-            noteLabel.setForeground(tone);
+            noteLabel.setForeground(Theme.MUTED);
             add(noteLabel, BorderLayout.SOUTH);
         }
 
@@ -161,7 +176,6 @@ public class DashboardPanel extends JPanel implements MainFrame.Refreshable {
 
     private static final class BarChart extends JPanel {
         private int[] values = new int[]{0, 0, 0, 0, 0, 0, 0};
-        private static final String[] LABELS = {"6天前", "5天前", "4天前", "3天前", "前天", "昨天", "今天"};
 
         BarChart() {
             setOpaque(false);
@@ -179,14 +193,25 @@ public class DashboardPanel extends JPanel implements MainFrame.Refreshable {
             Graphics2D g = (Graphics2D) g0.create();
             Theme.aa(g);
             int w = getWidth();
-            int padL = 20, padR = 20, padB = 26;
-            int maxH = Math.min(getHeight() - padB - 24, 230);
-            int baseY = Math.max(16, (getHeight() - padB - maxH) / 2) + maxH;
+            int padL = 16, padR = 16;
+            int baseY = getHeight() - 42;
+            int maxH = Math.max(1, baseY - 94);
+            g.setFont(Theme.H1);
+            g.setColor(Theme.TEXT);
+            g.drawString(java.util.Arrays.stream(values).sum() + " 次", 18, 32);
+            g.setFont(Theme.SMALL);
+            g.setColor(Theme.MUTED);
+            g.drawString("近七日累计", 18, 54);
+            for (int i = 0; i <= 4; i++) {
+                g.setColor(Theme.BORDER);
+                int y = baseY - i * maxH / 4;
+                g.drawLine(padL, y, w - padR, y);
+            }
             int max = 1;
             for (int v : values) {
                 max = Math.max(max, v);
             }
-            int gap = 16;
+            int gap = Math.max(8, w / 28);
             int bw = Math.max(8, (w - padL - padR - gap * (values.length - 1)) / values.length);
             g.setColor(new Color(0xEFF3F9));
             g.fillRect(padL, baseY, w - padL - padR, 1);
@@ -194,14 +219,15 @@ public class DashboardPanel extends JPanel implements MainFrame.Refreshable {
                 int bh = (int) Math.round(maxH * (values[i] / (double) max));
                 int x = padL + i * (bw + gap);
                 boolean today = i == values.length - 1;
-                g.setColor(today ? Theme.PRIMARY : new Color(0x9DBBE4));
+                g.setColor(today ? Theme.PRIMARY : new Color(0x8BCDBE));
                 g.fillRoundRect(x, baseY - bh, bw, Math.max(2, bh), 6, 6);
                 g.setColor(Theme.MUTED);
                 g.setFont(Theme.TINY);
                 FontMetrics fm = g.getFontMetrics();
                 String v = String.valueOf(values[i]);
                 g.drawString(v, x + (bw - fm.stringWidth(v)) / 2, baseY - bh - 6);
-                String s = LABELS[i];
+                String s = today ? "今天" : java.time.LocalDate.now().minusDays(6 - i)
+                        .format(DateTimeFormatter.ofPattern("M/d"));
                 g.drawString(s, x + (bw - fm.stringWidth(s)) / 2, baseY + 18);
             }
             g.dispose();
