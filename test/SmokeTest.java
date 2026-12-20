@@ -5,12 +5,16 @@ import com.hznu.library.dao.impl.BorrowRecordDaoImpl;
 import com.hznu.library.entity.Book;
 import com.hznu.library.entity.BorrowRecord;
 import com.hznu.library.entity.BorrowStatus;
+import com.hznu.library.entity.Message;
+import com.hznu.library.entity.MessageType;
 import com.hznu.library.entity.Reader;
 import com.hznu.library.entity.User;
 import com.hznu.library.exception.BizException;
 import com.hznu.library.service.BookQuery;
 import com.hznu.library.service.BookService;
 import com.hznu.library.service.BorrowService;
+import com.hznu.library.service.MessageService;
+import com.hznu.library.service.ReminderScheduler;
 import com.hznu.library.service.UserService;
 import com.hznu.library.util.DBUtil;
 import com.hznu.library.util.BookCovers;
@@ -236,6 +240,77 @@ public class SmokeTest {
         expectFail("初始密码确认错误", () -> userService.register(fresh, "654321", "123456"));
         userService.register(fresh, "654321", "654321");
         check("确认初始密码后成功创建读者", userService.login("R999", "654321").getUserId() == fresh.getUserId());
+
+        System.out.println("=== 11. 读者自助借书与消息 ===");
+        MessageService messageService = new MessageService();
+        int freshId = fresh.getUserId();
+        int unread0 = messageService.countUnread(freshId);
+
+        userService.toggleStatus(freshId, false);
+        Book earlyBook = firstBorrowable(freshId);
+        expectFail("停用读者不能自助借书",
+                () -> borrowService.borrow(freshId, earlyBook.getBookId()));
+        userService.toggleStatus(freshId, true);
+
+        Book selfBook = firstBorrowable(freshId);
+        expectFail("管理员不能作为借阅人",
+                () -> borrowService.borrow(admin.getUserId(), selfBook.getBookId()));
+
+        int selfStockBefore = bookService.findById(selfBook.getBookId()).getAvailableCount();
+        BorrowRecord selfRec = borrowService.borrow(freshId, selfBook.getBookId());
+        check("读者可以自助借书", selfRec.getRecordId() > 0 && selfRec.getUserId() == freshId);
+        check("自助借书后库存减一",
+                bookService.findById(selfBook.getBookId()).getAvailableCount() == selfStockBefore - 1);
+        check("借书后生成一条未读消息", messageService.countUnread(freshId) == unread0 + 1);
+        List<Message> inbox = messageService.listByUser(freshId, false);
+        Message borrowMsg = inbox.get(0);
+        check("最新消息为借阅成功", borrowMsg.getMessageType() == MessageType.BORROW
+                && "借阅成功".equals(borrowMsg.getTitle()));
+        check("消息内容包含应还日期", borrowMsg.getContent().contains(selfRec.getDueDate().toString()));
+        check("借阅消息关联借阅记录",
+                borrowMsg.getRelatedRecordId() != null
+                        && borrowMsg.getRelatedRecordId() == selfRec.getRecordId());
+        expectFail("同一本书不能重复自助借阅",
+                () -> borrowService.borrow(freshId, selfBook.getBookId()));
+        expectFail("不能替他人标记消息",
+                () -> messageService.markRead(borrowMsg.getMessageId(), reader.getUserId()));
+        check("只看未读筛选有效",
+                messageService.listByUser(freshId, true).size() == messageService.countUnread(freshId));
+
+        BigDecimal selfFine = borrowService.returnBook(selfRec.getRecordId());
+        check("自助归还按期无罚金", selfFine.compareTo(BigDecimal.ZERO) == 0);
+        check("归还后生成归还消息", messageService.countUnread(freshId) == unread0 + 2);
+        check("最新消息为归还成功",
+                messageService.listByUser(freshId, false).get(0).getMessageType() == MessageType.RETURN);
+
+        BorrowRecord overdueRec = borrowService.borrow(freshId, selfBook.getBookId());
+        check("再次借阅后未读数增加", messageService.countUnread(freshId) == unread0 + 3);
+        overdueRec.setBorrowDate(LocalDate.now().minusDays(40));
+        overdueRec.setDueDate(LocalDate.now().minusDays(10));
+        recordDao.update(overdueRec);
+        ReminderScheduler.ScanResult scan = ReminderScheduler.scanNow();
+        check("扫描将借阅置为逾期", scan.markedOverdue() >= 1);
+        check("扫描生成逾期提醒消息", scan.newMessages() >= 1);
+        check("读者收到逾期提醒", messageService.listByUser(freshId, false).stream()
+                .anyMatch(m -> m.getMessageType() == MessageType.OVERDUE
+                        && m.getRelatedRecordId() == overdueRec.getRecordId()));
+        int unreadAfterScan = messageService.countUnread(freshId);
+        check("逾期后共有四条未读消息", unreadAfterScan == unread0 + 4);
+        check("未读筛选返回全部未读",
+                messageService.listByUser(freshId, true).size() == unreadAfterScan);
+        check("重复扫描不产生重复提醒", messageService.generateOverdueMessages() == 0);
+        check("重复扫描后未读数不变",
+                messageService.countUnread(freshId) == unreadAfterScan);
+
+        long revisionBeforeRead = DBUtil.revision();
+        messageService.markRead(borrowMsg.getMessageId(), freshId);
+        check("消息已读触发同步版本变化", DBUtil.revision() != revisionBeforeRead);
+        check("标记已读后未读数减一",
+                messageService.countUnread(freshId) == unreadAfterScan - 1);
+        int changed = messageService.markAllRead(freshId);
+        check("全部已读会清空未读数", changed > 0 && messageService.countUnread(freshId) == 0);
+        check("已读后历史消息仍保留",
+                messageService.listByUser(freshId, false).size() == unread0 + 4);
 
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
         if (failed > 0) {
