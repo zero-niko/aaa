@@ -1,7 +1,7 @@
 package com.hznu.library;
 
 import com.hznu.library.exception.DataAccessException;
-import com.hznu.library.service.BorrowService;
+import com.hznu.library.service.ReminderScheduler;
 import com.hznu.library.ui.console.ConsoleApp;
 import com.hznu.library.ui.swing.LoginFrame;
 import com.hznu.library.util.DBUtil;
@@ -11,8 +11,8 @@ import javax.swing.*;
 /**
  * 程序入口。
  *
- * 启动顺序：初始化数据库连接 → 扫描逾期 → 打开界面。
- * 逾期扫描放在登录之前，管理员一进来就能看到"当前有 N 条逾期"。
+ * 启动顺序：初始化数据库连接 → 扫描逾期并补发消息 → 启动定时提醒 → 打开界面。
+ * 逾期扫描放在登录之前，管理员和读者一进来就能看到最新状态。
  *
  * 参数：
  *   --console   用控制台界面启动（无图形环境或只想验证业务逻辑时用）
@@ -36,14 +36,18 @@ public class Main {
         }
 
         try {
-            int marked = new BorrowService().markOverdue();
-            if (marked > 0) {
-                System.out.println("启动扫描：已将 " + marked + " 条记录置为逾期");
+            ReminderScheduler.ScanResult scan = ReminderScheduler.scanNow();
+            if (scan.markedOverdue() > 0) {
+                System.out.println("启动扫描：已将 " + scan.markedOverdue() + " 条记录置为逾期");
+            }
+            if (scan.newMessages() > 0) {
+                System.out.println("启动扫描：已生成 " + scan.newMessages() + " 条提醒消息");
             }
         } catch (RuntimeException e) {
             // 扫描失败不阻塞启动
             System.err.println("逾期扫描失败：" + e.getMessage());
         }
+        ReminderScheduler.start();
 
         if (consoleMode) {
             new ConsoleApp().run();

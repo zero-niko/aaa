@@ -29,6 +29,7 @@ public class BorrowService {
     private final BorrowRecordDao recordDao = new BorrowRecordDaoImpl();
     private final BookDao bookDao = new BookDaoImpl();
     private final UserDao userDao = new UserDaoImpl();
+    private final MessageService messageService = new MessageService();
 
     /**
      * 借书。顺序很关键：先校验 → 扣库存 → 写记录 → 提交。
@@ -40,6 +41,9 @@ public class BorrowService {
             User user = userDao.lockForBorrow(userId);
             if (user == null) {
                 throw new BizException("读者不存在");
+            }
+            if (!(user instanceof Reader)) {
+                throw new BizException("只有读者账号可以借阅图书");
             }
             int borrowing = recordDao.countActiveByUser(userId);
             if (!user.canBorrow(borrowing)) {
@@ -58,9 +62,11 @@ public class BorrowService {
             LocalDate today = LocalDate.now();
             BorrowRecord record = new BorrowRecord(userId, bookId, today, today.plusDays(days));
             recordDao.insert(record);
-            DBUtil.commit();
             record.setBookTitle(book == null ? "" : book.getTitle());
             record.setReaderName(user.getRealName());
+            // 借阅回执和借阅记录放在同一个事务里，消息写入失败不会留下半条借阅
+            messageService.sendBorrowSuccess(record);
+            DBUtil.commit();
             return record;
         } catch (RuntimeException e) {
             DBUtil.rollback();
@@ -93,6 +99,8 @@ public class BorrowService {
             if (affected == 0) {
                 throw new BizException("库存异常：可借数已达总册数，请联系管理员核对");
             }
+            BorrowRecord detailed = recordDao.findByRecordId(recordId);
+            messageService.sendReturnSuccess(detailed == null ? record : detailed, fine);
             DBUtil.commit();
             return fine;
         } catch (RuntimeException e) {

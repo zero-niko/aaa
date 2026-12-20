@@ -3,12 +3,15 @@ package com.hznu.library.web;
 import com.hznu.library.entity.Book;
 import com.hznu.library.entity.BorrowRecord;
 import com.hznu.library.entity.Category;
+import com.hznu.library.entity.Message;
 import com.hznu.library.entity.Reader;
 import com.hznu.library.entity.User;
 import com.hznu.library.exception.BizException;
 import com.hznu.library.service.BookQuery;
 import com.hznu.library.service.BookService;
 import com.hznu.library.service.BorrowService;
+import com.hznu.library.service.MessageService;
+import com.hznu.library.service.ReminderScheduler;
 import com.hznu.library.service.UserService;
 import com.hznu.library.util.DBUtil;
 import com.hznu.library.util.BookCovers;
@@ -23,6 +26,7 @@ import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +45,9 @@ public final class WebServer {
     private final BookService bookService = new BookService();
     private final BorrowService borrowService = new BorrowService();
     private final UserService userService = new UserService();
+    private final MessageService messageService = new MessageService();
+
+    private static final DateTimeFormatter MESSAGE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     /** token → 会话，进程内保存，重启后需重新登录 */
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
@@ -60,13 +67,17 @@ public final class WebServer {
         }
         DBUtil.init();
         try {
-            int marked = new BorrowService().markOverdue();
-            if (marked > 0) {
-                System.out.println("启动扫描：已将 " + marked + " 条记录置为逾期");
+            ReminderScheduler.ScanResult scan = ReminderScheduler.scanNow();
+            if (scan.markedOverdue() > 0) {
+                System.out.println("启动扫描：已将 " + scan.markedOverdue() + " 条记录置为逾期");
+            }
+            if (scan.newMessages() > 0) {
+                System.out.println("启动扫描：已生成 " + scan.newMessages() + " 条提醒消息");
             }
         } catch (RuntimeException e) {
             System.err.println("逾期扫描失败：" + e.getMessage());
         }
+        ReminderScheduler.start();
         new WebServer().start(port);
     }
 
@@ -134,8 +145,13 @@ public final class WebServer {
                 case "/api/borrows" -> borrows(ex);
                 case "/api/borrows/reader" -> lookupReader(ex);
                 case "/api/borrows/borrow" -> doBorrow(ex);
+                case "/api/borrows/self" -> doSelfBorrow(ex);
                 case "/api/borrows/return" -> doReturn(ex);
                 case "/api/borrows/renew" -> doRenew(ex);
+                case "/api/messages" -> messages(ex);
+                case "/api/messages/unread" -> unreadMessages(ex);
+                case "/api/messages/read" -> readMessage(ex);
+                case "/api/messages/read-all" -> readAllMessages(ex);
                 case "/api/readers" -> readers(ex);
                 case "/api/readers/save" -> saveReader(ex);
                 case "/api/readers/toggle" -> toggleReader(ex);
@@ -487,6 +503,28 @@ public final class WebServer {
         send(ex, 200, Json.obj("ok", true, "record", recordJson(r)));
     }
 
+    /** 读者自助借书：借阅人只取当前登录会话，不接收前端传入的读者号。 */
+    private void doSelfBorrow(HttpExchange ex) throws IOException {
+        if (!"POST".equals(ex.getRequestMethod())) {
+            send(ex, 405, err("请用 POST"));
+            return;
+        }
+        Session current = requireLogin(ex);
+        if (current == null) {
+            return;
+        }
+        if (!"READER".equals(current.role())) {
+            send(ex, 403, err("只有读者可以自助借书"));
+            return;
+        }
+        int bookId = Json.getInt(Json.parse(readBody(ex)), "bookId", 0);
+        if (bookId <= 0) {
+            throw new BizException("缺少图书编号");
+        }
+        BorrowRecord record = borrowService.borrow(current.userId(), bookId);
+        send(ex, 200, Json.obj("ok", true, "record", recordJson(record)));
+    }
+
     private long permittedLoan(HttpExchange ex, Session current) throws IOException {
         if (!"POST".equals(ex.getRequestMethod())) throw new BizException("请用 POST");
         long id = Json.getInt(Json.parse(readBody(ex)), "recordId", 0);
@@ -521,6 +559,65 @@ public final class WebServer {
             // 不是编号，按 ISBN 查
         }
         return bookService.resolveForLoan(code);
+    }
+
+    /* ============================== 消息 ============================== */
+
+    private void messages(HttpExchange ex) throws IOException {
+        if (!"GET".equals(ex.getRequestMethod())) {
+            send(ex, 405, err("请用 GET"));
+            return;
+        }
+        Session current = requireLogin(ex);
+        if (current == null) {
+            return;
+        }
+        boolean onlyUnread = "1".equals(query(ex).getOrDefault("unread", "0"));
+        List<Message> list = messageService.listByUser(current.userId(), onlyUnread);
+        List<String> items = new ArrayList<>();
+        for (Message m : list) {
+            items.add(messageJson(m));
+        }
+        send(ex, 200, Json.obj("ok", true,
+                "unread", messageService.countUnread(current.userId()),
+                "items", "[" + String.join(",", items) + "]"));
+    }
+
+    private void unreadMessages(HttpExchange ex) throws IOException {
+        Session current = requireLogin(ex);
+        if (current == null) {
+            return;
+        }
+        send(ex, 200, Json.obj("ok", true,
+                "unread", messageService.countUnread(current.userId())));
+    }
+
+    private void readMessage(HttpExchange ex) throws IOException {
+        if (!"POST".equals(ex.getRequestMethod())) {
+            send(ex, 405, err("请用 POST"));
+            return;
+        }
+        Session current = requireLogin(ex);
+        if (current == null) {
+            return;
+        }
+        int messageId = Json.getInt(Json.parse(readBody(ex)), "messageId", 0);
+        messageService.markRead(messageId, current.userId());
+        send(ex, 200, Json.obj("ok", true,
+                "unread", messageService.countUnread(current.userId())));
+    }
+
+    private void readAllMessages(HttpExchange ex) throws IOException {
+        if (!"POST".equals(ex.getRequestMethod())) {
+            send(ex, 405, err("请用 POST"));
+            return;
+        }
+        Session current = requireLogin(ex);
+        if (current == null) {
+            return;
+        }
+        int changed = messageService.markAllRead(current.userId());
+        send(ex, 200, Json.obj("ok", true, "changed", changed, "unread", 0));
     }
 
     /* ============================== 读者 ============================== */
@@ -650,6 +747,20 @@ public final class WebServer {
                 "statusLabel", Json.str(r.getBorrowStatus() == null ? "" : r.getBorrowStatus().getLabel()),
                 "overdueDays", r.isOverdue() ? r.overdueDays() : 0,
                 "fine", Json.num(r.getFine()));
+    }
+
+    private static String messageJson(Message m) {
+        return Json.obj(
+                "messageId", m.getMessageId(),
+                "userId", m.getUserId(),
+                "type", Json.str(m.getType()),
+                "typeLabel", Json.str(m.getTypeLabel()),
+                "title", Json.str(m.getTitle()),
+                "content", Json.str(m.getContent()),
+                "read", m.isRead(),
+                "createTime", m.getCreateTime() == null ? "null"
+                        : Json.str(m.getCreateTime().format(MESSAGE_TIME)),
+                "relatedRecordId", m.getRelatedRecordId() == null ? "null" : m.getRelatedRecordId());
     }
 
     /* ============================== 静态资源 ============================== */
