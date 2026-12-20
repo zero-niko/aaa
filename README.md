@@ -1,6 +1,6 @@
 # 图书管理系统
 
-面向高校院系图书室与中小型图书馆的借阅管理系统，Java 实现。按「表示层 — 业务层 — 数据访问层 — 模型层」四层组织，提供 Swing 桌面、Web 和控制台三种界面。
+面向高校院系图书室与中小型图书馆的借阅管理系统，Java 实现。按「表示层 — 业务层 — 数据访问层 — 模型层」四层组织，提供 Swing 桌面、Web 和控制台三种界面，支持读者自助借书、逾期自动提醒和站内消息中心。
 
 默认使用嵌入式 H2 数据库，**解压即可运行，无需安装数据库**；改四行配置即可切换到 MySQL 8.0。
 
@@ -24,7 +24,7 @@
 
 ![图书详情](shots/6-detail.png)
 
-旧版 H2 用户请先关闭程序并备份 data 文件夹。新版第一次打开旧库时自动添加字段，保留原有库存和借阅记录。旧版 MySQL 用户请按下文执行增量升级。
+旧版 H2 用户请先关闭程序并备份 data 文件夹。新版第一次打开旧库时自动添加字段和消息表，保留原有库存和借阅记录。旧版 MySQL 用户请按下文执行增量升级。
 
 ## 修改密码
 
@@ -50,13 +50,24 @@
 
 输入星号或问号时，系统按完整通配符表达式查询。例如 java* 表示以 java 开头。借阅时如果多本书符合条件，请使用完整 ISBN 进行区分。
 
+## 自助借书与消息提醒
+
+读者登录后可在“图书查询”里打开图书详情并点击“借阅此书”，网页版还可以直接点击列表中的“借阅”按钮；桌面版“借阅中心”也提供输入 ISBN 或书名的自助借书表单。借阅人始终是当前登录读者，前端不传也不能指定读者编号。管理员原有代借入口保持不变。
+
+读者借阅、归还、续借等操作不再使用浏览器顶部原生 `confirm` 或系统默认确认框：网页版使用页面内居中的确认弹窗，桌面版使用统一的 `ConfirmDialog`，都会显示相关信息和“取消 / 确定”按钮。管理员删除图书、启用或停用读者账号也使用同一套确认交互。
+
+借阅成功、归还成功都会写入一条站内消息。后台定时任务每 60 秒扫描一次：把已过应还日期的记录置为逾期，并为每条逾期记录生成一次“图书逾期提醒”。消息的 bizKey 内含记录号和应还日期，由数据库唯一约束兜底去重，因此多个客户端同时运行、重复扫描也不会重复发消息。
+
+读者在桌面版或网页版都能进入“消息中心”，查看未读角标、按未读筛选、逐条标记或全部标为已读。借阅上限、重复借阅、库存原子扣减、借阅人角色等规则仍统一由 `BorrowService` 校验，界面只负责调用和渲染。
+
 ## 功能
 
 | 模块 | 内容 |
 |------|------|
 | 登录鉴权 | 管理员 / 读者两种角色；密码 SHA-256 加盐存储；图形界面下连续 5 次失败锁定 5 分钟 |
 | 图书管理 | 多条件检索（书名 / 作者 / 出版社 / ISBN），支持 `*` `?` 通配符；增删改查；库存校验 |
-| 借阅办理 | 借书、还书、续借；借阅上限校验；重复借阅拦截；原子扣减库存 |
+| 借阅办理 | 管理员代借、读者自助借书；还书、续借；借阅上限校验；重复借阅拦截；原子扣减库存 |
+| 消息中心 | 借阅 / 归还回执，逾期自动提醒；未读角标、未读筛选、单条已读、全部已读 |
 | 读者管理 | 读者检索、新增、启用 / 停用、设置并确认初始密码 |
 | 统计报表 | 借阅排行、分类统计、逾期清单、罚金计算（每日 0.2 元，封顶 20 元） |
 
@@ -79,22 +90,26 @@
 │   └── mysql-connector-j.jar
 ├── sql/
 │   ├── schema-mysql.sql        # MySQL 建库建表
-│   └── init-mysql.sql          # MySQL 初始数据
+│   ├── init-mysql.sql          # MySQL 初始数据
+│   ├── upgrade-catalog-mysql.sql   # 旧库补充图书字段
+│   ├── upgrade-message-mysql.sql   # 旧库增加消息表
+│   └── demo-data-mysql.sql     # 可选演示借阅记录
 ├── src/main/java/com/hznu/library/
 │   ├── Main.java               # 入口
-│   ├── entity/                 # Book、User、Admin、Reader、BorrowRecord、Category…
-│   ├── dao/                    # BaseDao 与四个子接口，impl/ 下是 JDBC 实现
-│   ├── service/                # BookService、UserService、BorrowService、BookQuery
-│   ├── ui/swing/               # 主窗口、登录、五个页面、对话框、Theme、Widgets
+│   ├── entity/                 # Book、User、Admin、Reader、BorrowRecord、Message…
+│   ├── dao/                    # BaseDao 与五个子接口，impl/ 下是 JDBC 实现
+│   ├── service/                # BookService、UserService、BorrowService、MessageService…
+│   ├── ui/swing/               # 主窗口、登录、页面、对话框、Theme、Widgets
 │   ├── ui/console/             # ConsoleApp 控制台界面
 │   ├── util/                   # DBUtil、PasswordUtil、LikePattern、InputUtil
 │   └── exception/              # BizException、DataAccessException
 ├── src/main/resources/
 │   ├── db.properties           # 连接配置（默认 H2，可切 MySQL）
 │   ├── schema-h2.sql           # 嵌入式库建表
-│   └── init-h2.sql             # 嵌入式库初始数据
+│   ├── init-h2.sql             # 嵌入式库初始数据
+│   └── upgrade-message-h2.sql  # 嵌入式旧库增加消息表
 ├── test/
-│   ├── SmokeTest.java          # 85 项业务规则冒烟测试
+│   ├── SmokeTest.java          # 111 项业务规则冒烟测试
 │   └── UiShot.java             # 界面离屏截图（开发自检）
 └── shots/                      # 界面截图
 ```
@@ -107,7 +122,7 @@
 
 - run.cmd 启动桌面版
 - run.cmd --console 启动控制台
-- test.cmd 运行 85 项业务测试
+- test.cmd 运行 111 项业务测试
 
 ### 方式二（仅编译）
 
@@ -145,7 +160,7 @@ run-web.cmd 8081       :: 端口被占用时换一个
 | `web/Json.java` | 极简 JSON 构造与解析，不引 Jackson |
 | `resources/web/index.html` | 页面骨架（登录页 + 侧边导航 + 内容区） |
 | `resources/web/app.css` | 视觉规范，配色与文档一致（主色 `#1565C0`） |
-| `resources/web/app.js` | 五个页面的渲染与交互，约 600 行 |
+| `resources/web/app.js` | 页面渲染与交互（读者端含消息中心） |
 
 ### 接口
 
@@ -156,11 +171,15 @@ run-web.cmd 8081       :: 端口被占用时换一个
 | GET | `/api/books` | 检索图书，支持 `keyword`、`categoryId`、`onlyAvailable`、`page` |
 | POST | `/api/books/save`、`/api/books/delete` | 新增 / 修改 / 删除（管理员） |
 | GET | `/api/borrows?scope=active\|mine\|overdue` | 借阅记录 |
-| POST | `/api/borrows/borrow`、`/return`、`/renew` | 借出、归还、续借 |
+| POST | `/api/borrows/borrow`、`/return`、`/renew` | 管理员代借、归还、续借 |
+| POST | `/api/borrows/self` | 读者自助借书，借阅人取自登录会话 |
+| GET | `/api/messages?unread=1` | 当前用户的消息列表，服务端只返回本人消息 |
+| GET | `/api/messages/unread` | 当前用户的未读消息数 |
+| POST | `/api/messages/read`、`/api/messages/read-all` | 单条标为已读、全部标为已读 |
 | GET | `/api/readers`、POST `/api/readers/save`、`/toggle` | 读者管理（管理员） |
 | GET | `/api/stats` | 借阅排行、分类占比、逾期清单 |
 
-设计上仍是四层：`WebServer` 只做「解析请求 → 调 Service → 写 JSON」，业务规则一行都没搬进 Web 层，与 Swing 版共用同一套 `BookService` / `BorrowService` / `UserService`。会话只存在进程内存里，服务重启后需要重新登录，这是有意的简化——课程项目不引 Redis，也不写 token 表。
+设计上仍是四层：`WebServer` 只做「解析请求 → 调 Service → 写 JSON」，业务规则一行都没搬进 Web 层，与 Swing 版共用同一套 `BookService` / `BorrowService` / `MessageService` / `UserService`。会话只存在进程内存里，服务重启后需要重新登录，这是有意的简化——课程项目不引 Redis，也不写 token 表。
 
 ## 部署到其他机器
 
@@ -177,7 +196,7 @@ run-web.cmd 8081       :: 端口被占用时换一个
 
 系统默认走 H2，业务代码完全按 JDBC 标准接口编写，切库不需要改一行 Java 代码。
 
-**第 1 步（仅空库）** 建表脚本会删除同名表。已有旧版项目库请先备份，仅执行一次 sql/upgrade-catalog-mysql.sql 添加字段并补充示例简介，然后继续第 2 步。切勿在原库上重新初始化。
+**第 1 步（仅空库）** 建表脚本会删除同名表。已有旧版项目库请先备份，只执行所需增量脚本：先执行一次 `sql/upgrade-catalog-mysql.sql` 添加图书字段并补充示例简介，再执行 `sql/upgrade-message-mysql.sql` 创建消息表，然后继续第 2 步。切勿在原库上重新初始化。
 
 ```bash
 mysql -u root -p < sql/schema-mysql.sql
@@ -185,7 +204,7 @@ mysql -u root -p < sql/init-mysql.sql
 mysql -u root -p < sql/demo-data-mysql.sql   # 可选：生成借阅与逾期记录，便于演示
 ```
 
-前两个脚本创建 `library_db` 库、四张表与 13 本图书、6 个账号。第三个脚本是**可选的演示数据**：4 条借阅记录（1 条逾期、2 条在借、1 条已还），执行后工作台、逾期清单、借阅排行才有内容可看。
+前两个脚本创建 `library_db` 库、五张表与 13 本图书、6 个账号。第三个脚本是**可选的演示数据**：4 条借阅记录（1 条逾期、2 条在借、1 条已还），执行后工作台、逾期清单、借阅排行才有内容可看。
 
 三个脚本内部都写了 `SET NAMES utf8mb4`。中文 Windows 下 mysql 客户端默认字符集不是 utf8mb4，漏掉这行会报 `Data too long for column 'name'`——不是表结构问题，是编码问题。
 
@@ -217,11 +236,14 @@ mysql -u root -p < sql/demo-data-mysql.sql   # 可选：生成借阅与逾期记
 | 登录 | 使用管理员演示账号 | 返回管理员角色 |
 | 检索 | 输入 java* | 通配符转换为 java% |
 | 借阅 | 借一本有库存的图书 | 可借数减一 |
+| 自助借书 | 读者以本人身份借一本有库存的图书 | 借阅成功，库存减一，生成借阅消息 |
 | 重复借阅 | 未还书时再次借同一本 | 拒绝操作 |
 | 归还 | 归还逾期 10 天的图书 | 罚金 2.00 元 |
+| 逾期提醒 | 扫描已逾期的借阅并重复扫描 | 只生成一条提醒，未读数不重复增加 |
+| 消息已读 | 标记一条、再全部标记已读 | 未读数递减直到清零 |
 | 删除 | 删除已有借阅历史的图书 | 阻止删除 |
 
-覆盖范围：登录鉴权、角色多态、通配符转换（含 `%` `_` 转义）、借还事务、重复借阅、借阅上限、逾期判定、罚金封顶、图书与读者 CRUD、删除保护、统计查询。
+覆盖范围：登录鉴权、角色多态、通配符转换（含 `%` `_` 转义）、借还事务、重复借阅、借阅上限、逾期判定、罚金封顶、自助借书、消息生成与去重、消息归属校验、已读状态、图书与读者 CRUD、删除保护、统计查询。
 
 `test/UiShot.java` 用于把十个界面离屏渲染成 PNG（开发自检用，不影响运行）：
 
