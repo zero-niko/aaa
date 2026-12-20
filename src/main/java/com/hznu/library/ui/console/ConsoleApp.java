@@ -2,12 +2,14 @@ package com.hznu.library.ui.console;
 
 import com.hznu.library.entity.Book;
 import com.hznu.library.entity.BorrowRecord;
+import com.hznu.library.entity.Message;
 import com.hznu.library.entity.User;
 import com.hznu.library.exception.BizException;
 import com.hznu.library.exception.DataAccessException;
 import com.hznu.library.service.BookQuery;
 import com.hznu.library.service.BookService;
 import com.hznu.library.service.BorrowService;
+import com.hznu.library.service.MessageService;
 import com.hznu.library.service.UserService;
 import com.hznu.library.util.InputUtil;
 
@@ -24,10 +26,12 @@ import java.util.List;
 public class ConsoleApp {
 
     private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
+    private static final DateTimeFormatter MSG_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     private final UserService userService = new UserService();
     private final BookService bookService = new BookService();
     private final BorrowService borrowService = new BorrowService();
+    private final MessageService messageService = new MessageService();
 
     public void run() {
         banner();
@@ -103,15 +107,18 @@ public class ConsoleApp {
             System.out.println();
             System.out.println("--- 读者菜单 · " + user.getRealName() + " ---");
             System.out.println(" 1. 图书查询");
-            System.out.println(" 2. 我的借阅");
-            System.out.println(" 3. 还书");
+            System.out.println(" 2. 自助借书");
+            System.out.println(" 3. 我的借阅");
+            System.out.println(" 4. 还书");
+            System.out.println(" 5. 消息中心");
             System.out.println(" 7. 修改密码");
             System.out.println(" 0. 退出");
             int choice = InputUtil.readInt("请选择：");
             switch (choice) {
                 case 1 -> searchBooks();
-                case 2 -> printRecords(borrowService.listByUser(user.getUserId(), false), false);
-                case 3 -> {
+                case 2 -> selfBorrow(user);
+                case 3 -> printRecords(borrowService.listByUser(user.getUserId(), false), false);
+                case 4 -> {
                     List<BorrowRecord> mine = borrowService.listByUser(user.getUserId(), true);
                     if (mine.isEmpty()) {
                         System.out.println("  当前没有在借图书");
@@ -123,6 +130,7 @@ public class ConsoleApp {
                         doReturn(id);
                     }
                 }
+                case 5 -> showMessages(user);
                 case 7 -> changePassword(user);
                 case 0 -> {
                     return;
@@ -183,6 +191,53 @@ public class ConsoleApp {
                     + "，应还 " + record.getDueDate().format(FMT));
         } catch (BizException e) {
             System.out.println("  ✗ " + e.getMessage());
+        }
+    }
+
+    /** 读者自助借书：借阅人固定为当前登录用户，不需要输入读者卡号。 */
+    private void selfBorrow(User user) {
+        String kw = InputUtil.readLine("图书 ISBN 或书名（支持 * 通配符）：");
+        try {
+            Book book = bookService.resolveForLoan(kw);
+            if (book == null) {
+                System.out.println("  ✗ 未找到图书");
+                return;
+            }
+            String confirm = InputUtil.readLine("确认借阅《" + cut(book.getTitle(), 26) + "》？输入 y 确认：", "y");
+            if (!"y".equalsIgnoreCase(confirm)) {
+                return;
+            }
+            BorrowRecord record = borrowService.borrow(user.getUserId(), book.getBookId());
+            System.out.println("  ✓ 自助借书成功：《" + book.getTitle() + "》，应还日期 "
+                    + record.getDueDate().format(FMT));
+        } catch (BizException e) {
+            System.out.println("  ✗ " + e.getMessage());
+        }
+    }
+
+    private void showMessages(User user) {
+        List<Message> list = messageService.listByUser(user.getUserId(), false);
+        if (list.isEmpty()) {
+            System.out.println("  暂无消息");
+            return;
+        }
+        int unread = messageService.countUnread(user.getUserId());
+        System.out.println();
+        System.out.printf("  %-6s %-10s %-18s %s%n", "状态", "类型", "时间", "标题");
+        System.out.println("  " + "-".repeat(88));
+        for (Message m : list) {
+            String time = m.getCreateTime() == null ? "" : m.getCreateTime().format(MSG_FMT);
+            System.out.printf("  %-6s %-10s %-18s %s%n",
+                    m.isRead() ? "已读" : "未读", m.getTypeLabel(), time, cut(m.getTitle(), 30));
+            System.out.println("       " + cut(m.getContent(), 100));
+        }
+        System.out.println("  共 " + list.size() + " 条，未读 " + unread + " 条");
+        if (unread > 0) {
+            String mark = InputUtil.readLine("输入 a 将全部消息标为已读，直接回车返回：");
+            if ("a".equalsIgnoreCase(mark)) {
+                messageService.markAllRead(user.getUserId());
+                System.out.println("  ✓ 已全部标为已读");
+            }
         }
     }
 
