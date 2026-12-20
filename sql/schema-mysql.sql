@@ -8,6 +8,7 @@ CREATE DATABASE IF NOT EXISTS library_db
 USE library_db;
 SET NAMES utf8mb4;
 
+DROP TABLE IF EXISTS t_message;
 DROP TABLE IF EXISTS t_borrow_record;
 DROP TABLE IF EXISTS t_book;
 DROP TABLE IF EXISTS t_user;
@@ -77,4 +78,19 @@ CREATE TABLE t_borrow_record (
   KEY idx_due (status, due_date),
   CONSTRAINT fk_rec_user FOREIGN KEY (user_id) REFERENCES t_user (user_id) ON DELETE RESTRICT,
   CONSTRAINT fk_rec_book FOREIGN KEY (book_id) REFERENCES t_book (book_id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+CREATE TABLE t_message (
+  message_id        BIGINT PRIMARY KEY AUTO_INCREMENT,
+  user_id           INT NOT NULL,
+  message_type      VARCHAR(20) NOT NULL,
+  title             VARCHAR(120) NOT NULL,
+  content           VARCHAR(600) NOT NULL,
+  biz_key           VARCHAR(128),
+  is_read           TINYINT NOT NULL DEFAULT 0,
+  related_record_id BIGINT,
+  create_time       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_message_biz_key (biz_key),
+  KEY idx_message_user_read (user_id, is_read, create_time),
+  CONSTRAINT fk_message_user FOREIGN KEY (user_id) REFERENCES t_user (user_id) ON DELETE RESTRICT
 ) ENGINE=InnoDB;

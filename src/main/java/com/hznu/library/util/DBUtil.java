@@ -92,7 +92,7 @@ public final class DBUtil {
         try (Statement stmt = conn.createStatement();
              var rows = stmt.executeQuery("SELECT MAX(last_modification) FROM information_schema.tables "
                      + "WHERE table_schema = CURRENT_SCHEMA AND table_name IN "
-                     + "('t_book','t_borrow_record','t_user','t_category')")) {
+                     + "('t_book','t_borrow_record','t_user','t_category','t_message')")) {
             return rows.next() ? rows.getLong(1) : 0;
         } catch (SQLException ex) {
             throw new DataAccessException("无法读取数据版本", ex);
@@ -119,19 +119,32 @@ public final class DBUtil {
         try (Connection conn = DriverManager.getConnection(url, username, password)) {
             boolean existing = tableExists(conn);
             if (existing) {
-                try (var rs = conn.getMetaData().getColumns(null, conn.getSchema(), "t_book", "cover")) {
-                    if (rs.next()) return;
+                if (!columnExists(conn, "t_book", "cover")) {
+                    executeScripts(conn, "upgrade-catalog-h2.sql");
                 }
+                // 消息表也支持旧库原地升级；CREATE TABLE IF NOT EXISTS 保证重复启动安全
+                executeScripts(conn, "upgrade-message-h2.sql");
+                return;
             }
-            List<String> scripts = existing ? List.of("upgrade-catalog-h2.sql")
-                    : List.of("schema-h2.sql", "init-h2.sql");
-            try (Statement st = conn.createStatement()) {
-                for (String script : scripts) {
-                    for (String sql : readScript(script)) st.execute(sql);
-                }
-            }
+            executeScripts(conn, "schema-h2.sql", "init-h2.sql");
         } catch (SQLException e) {
             throw new DataAccessException("初始化嵌入式数据库失败", e);
+        }
+    }
+
+    private static void executeScripts(Connection conn, String... names) throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            for (String name : names) {
+                for (String sql : readScript(name)) {
+                    st.execute(sql);
+                }
+            }
+        }
+    }
+
+    private static boolean columnExists(Connection conn, String table, String column) throws SQLException {
+        try (var rs = conn.getMetaData().getColumns(null, conn.getSchema(), table, column)) {
+            return rs.next();
         }
     }
 

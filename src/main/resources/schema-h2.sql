@@ -64,3 +64,19 @@ CREATE TABLE IF NOT EXISTS t_borrow_record (
 CREATE INDEX IF NOT EXISTS idx_rec_user_status ON t_borrow_record (user_id, status);
 CREATE INDEX IF NOT EXISTS idx_rec_book_status ON t_borrow_record (book_id, status);
 CREATE INDEX IF NOT EXISTS idx_rec_due ON t_borrow_record (status, due_date);
+
+CREATE TABLE IF NOT EXISTS t_message (
+  message_id        BIGINT AUTO_INCREMENT PRIMARY KEY,
+  user_id           INT NOT NULL,
+  message_type      VARCHAR(20) NOT NULL,
+  title             VARCHAR(120) NOT NULL,
+  content           VARCHAR(600) NOT NULL,
+  biz_key           VARCHAR(128),
+  is_read           TINYINT NOT NULL DEFAULT 0,
+  related_record_id BIGINT,
+  create_time       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_message_user FOREIGN KEY (user_id) REFERENCES t_user (user_id),
+  CONSTRAINT uk_message_biz_key UNIQUE (biz_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_message_user_read ON t_message (user_id, is_read, create_time);
