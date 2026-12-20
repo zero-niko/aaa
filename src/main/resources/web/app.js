@@ -1,5 +1,5 @@
 /* 图书管理系统 · Web 前端
-   单页应用：登录、工作台、图书、借阅、读者、统计。
+   单页应用：登录、工作台、图书、借阅、读者、统计、读者消息中心。
    所有数据来自 /api/*，前端不做业务判断，只负责渲染与交互。 */
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -13,8 +13,11 @@ const state = {
   bookTotal: 0,
   readerQuery: { keyword: '', role: '', status: '' },
   readerRows: [],
+  messageFilter: 'all',
+  unread: 0,
 };
 
+let modalConfirmResolve = null;
 const isAdmin = () => state.user && state.user.role === 'ADMIN';
 
 const PAGES = {
@@ -23,6 +26,7 @@ const PAGES = {
   borrow: { title: '借阅办理', sub: '借出、归还与续借', admin: false },
   readers: { title: '读者管理', sub: '读者账号与借阅权限', admin: true },
   stats: { title: '统计报表', sub: '借阅排行、分类与逾期', admin: true },
+  messages: { title: '消息中心', sub: '借阅通知与逾期提醒', admin: false, readerOnly: true },
 };
 
 /* ------------------------------ 基础工具 ------------------------------ */
@@ -63,11 +67,33 @@ async function post(path, body) {
   return api(path, { method: 'POST', body: JSON.stringify(body || {}) });
 }
 
+function setUnread(count) {
+  state.unread = Math.max(0, Number(count) || 0);
+  const badge = $('#msgBadge');
+  if (!badge) return;
+  badge.textContent = state.unread > 99 ? '99+' : String(state.unread);
+  badge.classList.toggle('hidden', state.unread === 0);
+}
+
+async function refreshUnread() {
+  if (!state.user || isAdmin()) {
+    setUnread(0);
+    return;
+  }
+  try {
+    const d = await api('/api/messages/unread');
+    setUnread(d.unread);
+  } catch (e) {
+    // 网络异常交给统一的数据同步提示，不打断当前页面
+  }
+}
+
 /* ------------------------------ 登录 ------------------------------ */
 
 function showLogin() {
   closeModal();
   state.user = null;
+  setUnread(0);
   $('#app').classList.add('hidden');
   $('#login').classList.remove('hidden');
   $('#loginError').textContent = '';
@@ -86,8 +112,9 @@ function showApp(user) {
   $('#sideUser').textContent = user.name;
   $$('.nav-item').forEach(b => {
     const cfg = PAGES[b.dataset.page];
-    b.classList.toggle('hidden', cfg.admin && !isAdmin());
+    b.classList.toggle('hidden', !!((cfg.admin && !isAdmin()) || (cfg.readerOnly && isAdmin())));
   });
+  refreshUnread();
   const start = isAdmin() ? 'dashboard' : 'books';
   go(start);
 }
@@ -137,8 +164,9 @@ async function syncChanges() {
   try {
     const {revision} = await api('/api/revision');
     if (revision === seenRevision || !state.user || editing()) return;
+    await refreshUnread();
     const refresh = {dashboard:loadDashboard, books:loadBooks, borrow:loadBorrow,
-      readers:loadReaders, stats:loadStats}[state.page];
+      readers:loadReaders, stats:loadStats, messages:loadMessages}[state.page];
     if (refresh) {
       await refresh();
       seenRevision = revision;
@@ -154,10 +182,10 @@ window.addEventListener('focus', syncChanges);
 
 function go(page) {
   const cfg = PAGES[page];
-  if (!cfg || (cfg.admin && !isAdmin())) return;
+  if (!cfg || (cfg.admin && !isAdmin()) || (cfg.readerOnly && isAdmin())) return;
   state.page = page;
   $('#pageTitle').textContent = cfg.title;
-  $('#pageSub').textContent = isAdmin() ? cfg.sub : '读者视图';
+  $('#pageSub').textContent = cfg.sub;
   $$('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.page === page));
   const content = $('#content');
   content.innerHTML = '<div class="card"><div class="empty">加载中…</div></div>';
@@ -167,10 +195,81 @@ function go(page) {
     borrow: loadBorrow,
     readers: loadReaders,
     stats: loadStats,
+    messages: loadMessages,
   };
   loaders[page]().catch(err => {
     content.innerHTML = `<div class="card"><div class="empty">${esc(err.message)}</div></div>`;
   });
+}
+
+function refreshCurrentPage() {
+  const loaders = {
+    dashboard: loadDashboard,
+    books: loadBooks,
+    borrow: loadBorrow,
+    readers: loadReaders,
+    stats: loadStats,
+    messages: loadMessages,
+  };
+  return loaders[state.page] ? loaders[state.page]() : Promise.resolve();
+}
+
+/** 页面居中的确认弹窗，返回 Promise<boolean>，不再使用浏览器顶部原生 confirm。 */
+function confirmDialog(title, lines, confirmText = '确定') {
+  if (modalConfirmResolve) {
+    const previous = modalConfirmResolve;
+    modalConfirmResolve = null;
+    previous(false);
+  }
+  return new Promise(resolve => {
+    modalConfirmResolve = resolve;
+    const info = (Array.isArray(lines) ? lines : [lines])
+      .map(line => `<div class="confirm-line">${esc(line)}</div>`).join('');
+    openModal(`
+      <div class="confirm-box">
+        <div class="confirm-head">
+          <span class="confirm-icon" aria-hidden="true">?</span>
+          <h3>${esc(title)}</h3>
+        </div>
+        <div class="confirm-info">${info}</div>
+        <div class="modal-actions">
+          <button class="btn" type="button" data-close>取消</button>
+          <button class="btn primary" type="button" id="confirmOk">${esc(confirmText)}</button>
+        </div>
+      </div>`);
+    const ok = $('#confirmOk');
+    ok.onclick = () => {
+      const done = modalConfirmResolve;
+      modalConfirmResolve = null;
+      closeModal();
+      if (done) done(true);
+    };
+    ok.focus({ preventScroll: true });
+  });
+}
+
+/** 读者自助借书：只提交图书编号，借阅人由后端会话决定。 */
+async function borrowSelf(bookId, title, availableCount) {
+  const lines = [
+    `图书：《${title}》`,
+    `借阅人：${state.user ? state.user.name : ''}`,
+  ];
+  if (availableCount !== undefined && availableCount !== null && availableCount !== '') {
+    lines.push(`当前可借：${availableCount} 册`);
+  }
+  lines.push(
+    '借阅成功后，应还日期按你的可借天数自动计算。',
+    '逾期将按每日 0.2 元计收罚金，单笔最高 20 元。'
+  );
+  if (!(await confirmDialog('借阅确认', lines, '确定借阅'))) return;
+  try {
+    const r = await post('/api/borrows/self', { bookId: Number(bookId) });
+    toast(`借阅成功，应还日期 ${r.record.dueDate}`, 'ok');
+    await refreshUnread();
+    await refreshCurrentPage();
+  } catch (e) {
+    toast(e.message, 'error');
+  }
 }
 
 /* ------------------------------ 工作台 ------------------------------ */
@@ -305,7 +404,11 @@ function renderBooks(items, total, page, size) {
       <td class="num">${b.availableCount} / ${b.totalCount}</td>
       <td>${b.available ? '<span class="tag ok">在架</span>' : '<span class="tag">已借完</span>'}</td>
       <td>${isAdmin() ? `<button class="btn sm" data-edit="${b.bookId}">编辑</button>
-        <button class="btn sm ghost-danger" data-del="${b.bookId}" data-title="${esc(b.title)}">删除</button>` : '<span class="catalog-author">查看详情</span>'}</td>
+        <button class="btn sm ghost-danger" data-del="${b.bookId}" data-title="${esc(b.title)}">删除</button>`
+        : (b.available
+          ? `<button class="btn sm primary" data-borrow="${b.bookId}"
+               data-title="${esc(b.title)}" data-available="${b.availableCount}">借阅</button>`
+          : '<span class="catalog-author">已借完</span>')}</td>
     </tr>`).join('') || `<tr><td colspan="8"><div class="empty">${state.bookQuery.fuzzy ? '没有匹配的图书，请尝试其他关键词' : '未找到完全匹配的图书，可开启模糊匹配'}</div></td></tr>`;
 
   $('#content').innerHTML = `
@@ -362,12 +465,20 @@ function renderBooks(items, total, page, size) {
       bookModal(item);
     });
     $$('[data-del]').forEach(b => b.onclick = async () => {
-      if (!confirm(`删除《${b.dataset.title}》？有借阅记录的图书会被拒绝删除。`)) return;
+      if (!(await confirmDialog('删除确认', [
+        `确定删除《${b.dataset.title}》？`,
+        '删除后不可恢复，有借阅历史的图书将无法删除。',
+      ], '确定删除'))) return;
       try {
         await post('/api/books/delete', { bookId: Number(b.dataset.del) });
         toast('已删除', 'ok');
         loadBooks();
       } catch (e) { toast(e.message, 'error'); }
+    });
+  } else {
+    $$('[data-borrow]').forEach(btn => btn.onclick = e => {
+      e.stopPropagation();
+      borrowSelf(btn.dataset.borrow, btn.dataset.title, btn.dataset.available);
     });
   }
   bindPager(p => { state.bookQuery.page = p; loadBooks(); });
@@ -409,7 +520,9 @@ async function loadBorrow() {
       <td class="num">${esc(r.borrowDate)}</td>
       <td class="num">${esc(r.dueDate)}</td>
       <td>${statusTag(r)}</td>
-      <td>${r.status !== 1 ? `<button class="btn sm" data-ret="${r.recordId}">归还</button>
+      <td>${r.status !== 1 ? `<button class="btn sm" data-ret="${r.recordId}"
+        data-ret-title="${esc(r.bookTitle)}" data-ret-due="${esc(r.dueDate)}"
+        data-ret-overdue="${r.overdueDays || 0}" data-ret-fine="${Number(r.fine || 0)}">归还</button>
         <button class="btn sm" data-renew="${r.recordId}">续借</button>` : ''}</td>
     </tr>`).join('') || `<tr><td colspan="${isAdmin() ? 7 : 6}"><div class="empty">${isAdmin() ? '暂无在借记录' : '你还没有借过书'}</div></td></tr>`;
 
@@ -471,10 +584,21 @@ async function loadBorrow() {
     };
   }
   $$('[data-ret]').forEach(b => b.onclick = async () => {
-      if (!confirm('确认归还？逾期将自动计算罚金。')) return;
+      const overdue = Number(b.dataset.retOverdue) || 0;
+      const fine = Number(b.dataset.retFine) || 0;
+      const lines = [
+        `图书：《${b.dataset.retTitle || ''}》`,
+        `应还日期：${b.dataset.retDue || ''}`,
+        overdue > 0
+          ? `已逾期 ${overdue} 天，应缴罚金 ${fine.toFixed(2)} 元。`
+          : '当前按期归还，不会产生罚金。',
+        '归还后图书库存将由系统自动恢复。',
+      ];
+      if (!(await confirmDialog('归还确认', lines, '确定归还'))) return;
       try {
         const r = await post('/api/borrows/return', { recordId: Number(b.dataset.ret) });
         toast(Number(r.fine) > 0 ? `已归还，罚金 ${r.fine} 元` : '已归还', 'ok');
+        await refreshUnread();
         loadBorrow();
       } catch (e) { toast(e.message, 'error'); }
     });
@@ -485,6 +609,77 @@ async function loadBorrow() {
         loadBorrow();
       } catch (e) { toast(e.message, 'error'); }
     });
+}
+
+/* ------------------------------ 消息 ------------------------------ */
+
+async function loadMessages() {
+  const params = new URLSearchParams();
+  if (state.messageFilter === 'unread') params.set('unread', '1');
+  const query = params.toString();
+  const d = await api('/api/messages' + (query ? '?' + query : ''));
+  if (state.page !== 'messages' || !state.user) return;
+  state.unread = Number(d.unread) || 0;
+  setUnread(state.unread);
+  const items = d.items || [];
+  const rows = items.map(m => {
+    const typeClass = m.type === 'OVERDUE' ? 'danger'
+      : m.type === 'BORROW' ? 'ok'
+      : m.type === 'RETURN' ? 'blue' : '';
+    return `<tr>
+      <td>${m.read ? '<span class="muted">已读</span>' : '<span class="tag warn">未读</span>'}</td>
+      <td><span class="tag ${typeClass}">${esc(m.typeLabel)}</span></td>
+      <td class="title-cell">${esc(m.title)}</td>
+      <td class="message-content" title="${esc(m.content)}">${esc(m.content)}</td>
+      <td class="num">${esc(m.createTime || '')}</td>
+      <td>${m.read ? '' : `<button class="btn sm primary" data-read="${m.messageId}">标为已读</button>`}</td>
+    </tr>`;
+  }).join('') || `<tr><td colspan="6"><div class="empty">${state.messageFilter === 'unread'
+    ? '没有未读消息' : '暂无消息，借阅或逾期后会在这里提醒你'}</div></td></tr>`;
+
+  $('#content').innerHTML = `
+    <section class="card">
+      <div class="card-head">
+        <div class="filters">
+          <button class="btn sm ${state.messageFilter === 'all' ? 'primary' : ''}" id="msgAll">全部</button>
+          <button class="btn sm ${state.messageFilter === 'unread' ? 'primary' : ''}" id="msgUnread">未读</button>
+          <span class="muted">共 ${items.length} 条 · 未读 ${state.unread} 条</span>
+        </div>
+        <button class="btn" id="readAll" ${state.unread === 0 ? 'disabled' : ''}>全部标为已读</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>状态</th><th>类型</th><th>标题</th><th>内容</th><th>时间</th><th>操作</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </section>`;
+
+  $('#msgAll').onclick = () => {
+    state.messageFilter = 'all';
+    loadMessages().catch(e => toast(e.message, 'error'));
+  };
+  $('#msgUnread').onclick = () => {
+    state.messageFilter = 'unread';
+    loadMessages().catch(e => toast(e.message, 'error'));
+  };
+  $('#readAll').onclick = async () => {
+    try {
+      await post('/api/messages/read-all');
+      toast('已全部标为已读', 'ok');
+      await loadMessages();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+  $$('[data-read]').forEach(btn => btn.onclick = async () => {
+    try {
+      await post('/api/messages/read', { messageId: Number(btn.dataset.read) });
+      await loadMessages();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  });
 }
 
 /* ------------------------------ 读者 ------------------------------ */
@@ -627,7 +822,7 @@ async function loadStats() {
 
 $('#content').addEventListener('click', async event => {
   const row = event.target.closest('[data-book]');
-  if (!row || event.target.closest('[data-edit], [data-del]')) return;
+  if (!row || event.target.closest('[data-edit], [data-del], [data-borrow]')) return;
   try {
     const result = await api('/api/books?id=' + encodeURIComponent(row.dataset.book));
     showBook(result.item);
@@ -655,10 +850,17 @@ function showBook(b) {
       </section>
     </div>
     <div class="modal-actions">
+      ${!isAdmin() && b.available ? '<button class="btn primary" id="borrowDetail">借阅此书</button>' : ''}
       ${isAdmin() ? '<button class="btn" id="editDetail">编辑图书</button>' : ''}
-      <button class="btn primary" data-close>关闭</button>
+      <button class="btn ${!isAdmin() && b.available ? '' : 'primary'}" data-close>关闭</button>
     </div>`);
   if (isAdmin()) $('#editDetail').onclick = () => bookModal(b);
+  if (!isAdmin() && b.available) {
+    $('#borrowDetail').onclick = () => {
+      closeModal();
+      borrowSelf(b.bookId, b.title, b.availableCount);
+    };
+  }
   $('#modalBox [data-close]').focus({preventScroll: true});
 }
 
@@ -676,6 +878,11 @@ function openModal(html) {
 function closeModal() {
   $('#modal').classList.add('hidden');
   $('#modalBox').innerHTML = '';
+  if (modalConfirmResolve) {
+    const resolve = modalConfirmResolve;
+    modalConfirmResolve = null;
+    resolve(false);
+  }
 }
 
 async function bookModal(book) {
