@@ -406,7 +406,20 @@ public final class Widgets {
                     g.setStroke(new BasicStroke(1.6f));
                     g.drawArc(2, 8, 12, 12, 0, 180);
                     break;
-                default: // 统计：柱状
+                case 4: // 统计：柱状
+                    g.fillRoundRect(1, 9, 3, 6, 1, 1);
+                    g.fillRoundRect(6, 4, 3, 11, 1, 1);
+                    g.fillRoundRect(11, 7, 3, 8, 1, 1);
+                    break;
+                case 5: // 消息：铃铛
+                    g.setStroke(new BasicStroke(1.4f));
+                    g.drawArc(4, 1, 8, 9, 0, 180);
+                    g.drawLine(4, 6, 3, 12);
+                    g.drawLine(12, 6, 13, 12);
+                    g.drawLine(3, 12, 13, 12);
+                    g.fillOval(6, 13, 4, 2);
+                    break;
+                default:
                     g.fillRoundRect(1, 9, 3, 6, 1, 1);
                     g.fillRoundRect(6, 4, 3, 11, 1, 1);
                     g.fillRoundRect(11, 7, 3, 8, 1, 1);

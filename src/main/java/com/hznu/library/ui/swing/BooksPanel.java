@@ -2,12 +2,14 @@ package com.hznu.library.ui.swing;
 
 import com.hznu.library.util.BookCovers;
 import com.hznu.library.entity.Book;
+import com.hznu.library.entity.BorrowRecord;
 import com.hznu.library.entity.Category;
 import com.hznu.library.entity.User;
 import com.hznu.library.exception.BizException;
 import com.hznu.library.exception.DataAccessException;
 import com.hznu.library.service.BookQuery;
 import com.hznu.library.service.BookService;
+import com.hznu.library.service.BorrowService;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
@@ -25,7 +27,9 @@ public class BooksPanel extends JPanel implements MainFrame.Refreshable {
     private static final int PAGE_SIZE = 10;
 
     private final MainFrame frame;
+    private final User session;
     private final BookService bookService = new BookService();
+    private final BorrowService borrowService = new BorrowService();
 
     private final Widgets.Field keywordField = new Widgets.Field("书名 / 作者 / ISBN / 索书号", 24);
     private final JCheckBox fuzzy = new JCheckBox("模糊匹配", true);
@@ -49,6 +53,7 @@ public class BooksPanel extends JPanel implements MainFrame.Refreshable {
 
     public BooksPanel(MainFrame frame, User session) {
         this.frame = frame;
+        this.session = session;
         setOpaque(false);
         setLayout(new BorderLayout(0, 14));
         setBorder(new EmptyBorder(16, 24, 16, 24));
@@ -243,10 +248,9 @@ public class BooksPanel extends JPanel implements MainFrame.Refreshable {
             frame.status().err("请先在列表中选择一本图书");
             return;
         }
-        int r = JOptionPane.showConfirmDialog(frame,
-                "确定删除《" + b.getTitle() + "》？\n删除后不可恢复，有借阅历史的图书将无法删除。",
-                "删除确认", JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE);
-        if (r != JOptionPane.OK_OPTION) {
+        if (!ConfirmDialog.confirm(frame, "删除确认",
+                "确定删除《" + b.getTitle() + "》？\n\n删除后不可恢复，有借阅历史的图书将无法删除。",
+                "确定删除")) {
             return;
         }
         try {
@@ -263,7 +267,31 @@ public class BooksPanel extends JPanel implements MainFrame.Refreshable {
     private void showDetails(int row) {
         Book book = model.getRow(row);
         if (book == null) return;
-        BookDetailDialog.open(frame, book.getBookId(), frame.isAdmin() ? () -> openEditor(book) : null);
+        BookDetailDialog.open(frame, book.getBookId(),
+                frame.isAdmin() ? () -> openEditor(book) : null,
+                frame.isAdmin() ? null : () -> selfBorrow(book));
+    }
+
+    /** 读者在详情页自助借阅；入口和表单在 BorrowPanel，业务规则统一走 BorrowService。 */
+    private void selfBorrow(Book book) {
+        String message = "图书：《" + book.getTitle() + "》\n"
+                + "借阅人：" + session.displayName() + "\n\n"
+                + "应还日期按本人可借天数计算，借阅成功后可在“消息中心”查看借阅回执。\n"
+                + "逾期将按每日 0.2 元计收罚金，单笔最高 20 元。";
+        if (!ConfirmDialog.confirm(frame, "借阅确认", message, "确定借阅")) {
+            return;
+        }
+        try {
+            BorrowRecord record = borrowService.borrow(session.getUserId(), book.getBookId());
+            frame.status().ok("《" + book.getTitle() + "》借阅成功，应还日期 "
+                    + record.getDueDate().format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE));
+            frame.refreshMessageBadge();
+            load();
+        } catch (BizException e) {
+            frame.status().err(e.getMessage());
+        } catch (DataAccessException e) {
+            frame.status().err("借书失败：" + e.getMessage());
+        }
     }
 
     private final class TitleCell extends JPanel implements javax.swing.table.TableCellRenderer {

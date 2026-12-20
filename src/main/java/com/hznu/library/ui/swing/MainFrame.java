@@ -1,6 +1,8 @@
 package com.hznu.library.ui.swing;
 
 import com.hznu.library.entity.User;
+import com.hznu.library.exception.DataAccessException;
+import com.hznu.library.service.MessageService;
 import com.hznu.library.util.DBUtil;
 import com.hznu.library.web.WebServer;
 import com.hznu.library.service.UserService;
@@ -16,7 +18,7 @@ import java.util.List;
 /**
  * 主窗口：左侧导航 + 顶部状态条 + 内容区（CardLayout）+ 底部状态栏。
  *
- * 页面按角色装配——管理员看到五个管理页，读者只看到图书查询与我的借阅。
+ * 页面按角色装配——管理员看到五个管理页，读者看到图书查询、借阅中心与消息中心。
  * 权限隔离在装配环节完成，而不是在每个功能入口写 if (isAdmin)。
  */
 public class MainFrame extends JFrame {
@@ -49,6 +51,9 @@ public class MainFrame extends JFrame {
     private final JLabel pageSubtitle = new JLabel();
     private final JLabel userLabel = new JLabel();
     private final Widgets.StatusBar statusBar = new Widgets.StatusBar();
+    private final MessageService messageService = new MessageService();
+    private NavItem messageNav;
+    private int messagePageIndex = -1;
     private int current;
 
     public MainFrame(User session) {
@@ -64,6 +69,7 @@ public class MainFrame extends JFrame {
         setContentPane(buildRoot());
         select(0);
         watchChanges();
+        refreshMessageBadge();
     }
 
     private void watchChanges() {
@@ -97,6 +103,7 @@ public class MainFrame extends JFrame {
                                 return;
                             }
                             refreshCurrent();
+                            refreshMessageBadge();
                             seen = version;
                         } catch (Exception ex) {
                             status().err("数据同步暂时不可用，将自动重试");
@@ -143,8 +150,11 @@ public class MainFrame extends JFrame {
             pages.add(new Page("读者管理", "读者档案与借阅权限", 3, new ReadersPanel(this, session)));
             pages.add(new Page("统计报表", "借阅排行与分类统计", 4, new StatsPanel(this, session)));
         } else {
-            pages.add(new Page("图书查询", "关闭模糊匹配可精确查询 · 单击图书查看详情", 1, new BooksPanel(this, session)));
-            pages.add(new Page("我的借阅", "当前借阅与历史记录", 2, new BorrowPanel(this, session)));
+            pages.add(new Page("图书查询", "单击图书查看详情并自助借阅 · 关闭模糊匹配可精确查询", 1,
+                    new BooksPanel(this, session)));
+            pages.add(new Page("借阅中心", "自助借书与我的借阅", 2, new BorrowPanel(this, session)));
+            messagePageIndex = pages.size();
+            pages.add(new Page("消息中心", "借阅通知与逾期提醒", 5, new MessagesPanel(this)));
         }
         for (int i = 0; i < pages.size(); i++) {
             content.add(pages.get(i).panel, String.valueOf(i));
@@ -201,6 +211,9 @@ public class MainFrame extends JFrame {
             Page p = pages.get(i);
             NavItem item = new NavItem(i, p.icon, p.title);
             navItems.add(item);
+            if (i == messagePageIndex) {
+                messageNav = item;
+            }
             menu.add(item);
             menu.add(Box.createVerticalStrut(6));
         }
@@ -324,10 +337,24 @@ public class MainFrame extends JFrame {
         select(current);
     }
 
+    /** 刷新左侧“消息中心”的未读角标；非读者角色没有消息页，直接跳过。 */
+    public void refreshMessageBadge() {
+        if (messageNav == null) {
+            return;
+        }
+        try {
+            messageNav.setBadge(messageService.countUnread(session.getUserId()));
+        } catch (DataAccessException e) {
+            status().err("读取未读消息数失败");
+        }
+    }
+
     /** 左侧导航项 */
     private final class NavItem extends JPanel {
         private final int index;
         private final JLabel iconLabel;
+        private final JLabel textLabel;
+        private final JLabel badge;
         private final Widgets.NavIcon icon;
         private boolean active;
 
@@ -342,11 +369,28 @@ public class MainFrame extends JFrame {
             icon = new Widgets.NavIcon(iconKind, Theme.SIDEBAR_TXT);
             iconLabel = new JLabel(icon);
             iconLabel.setPreferredSize(new Dimension(18, 46));
-            JLabel textLabel = new JLabel(text);
+            textLabel = new JLabel(text);
             textLabel.setFont(Theme.font(14, Font.PLAIN));
             textLabel.setForeground(Theme.SIDEBAR_TXT);
+            badge = new JLabel("") {
+                @Override
+                protected void paintComponent(Graphics g0) {
+                    Graphics2D g = (Graphics2D) g0.create();
+                    Theme.aa(g);
+                    g.setColor(Theme.DANGER);
+                    g.fillRoundRect(0, 0, getWidth(), getHeight(), getHeight(), getHeight());
+                    g.dispose();
+                    super.paintComponent(g0);
+                }
+            };
+            badge.setOpaque(false);
+            badge.setFont(Theme.font(10, Font.BOLD));
+            badge.setForeground(Color.WHITE);
+            badge.setBorder(new EmptyBorder(1, 7, 1, 7));
+            badge.setVisible(false);
             add(iconLabel, BorderLayout.WEST);
             add(textLabel, BorderLayout.CENTER);
+            add(badge, BorderLayout.EAST);
             addMouseListener(new MouseAdapter() {
                 @Override
                 public void mouseClicked(MouseEvent e) {
@@ -368,12 +412,19 @@ public class MainFrame extends JFrame {
         void setActive(boolean a) {
             active = a;
             Color fg = a ? Color.WHITE : Theme.SIDEBAR_TXT;
-            for (Component c : getComponents()) {
-                c.setForeground(fg);
-                c.setFont(a ? Theme.font(12.5f, Font.BOLD) : Theme.font(14, Font.PLAIN));
-            }
+            textLabel.setForeground(fg);
+            textLabel.setFont(a ? Theme.font(12.5f, Font.BOLD) : Theme.font(14, Font.PLAIN));
             icon.setColor(fg);
             repaint();
+        }
+
+        void setBadge(int count) {
+            if (count > 0) {
+                badge.setText(count > 99 ? "99+" : String.valueOf(count));
+                badge.setVisible(true);
+            } else {
+                badge.setVisible(false);
+            }
         }
 
         @Override

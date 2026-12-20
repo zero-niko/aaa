@@ -20,7 +20,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.List;
 
 /**
- * 借阅办理。管理员可代读者借出，读者只看到自己的记录。
+ * 借阅中心。管理员可代读者借出，读者可使用当前登录账号自助借书。
  * 归还与续借都走 Service，界面不做任何规则判断。
  */
 public class BorrowPanel extends JPanel implements MainFrame.Refreshable {
@@ -73,6 +73,8 @@ public class BorrowPanel extends JPanel implements MainFrame.Refreshable {
 
         if (frame.isAdmin()) {
             add(buildForm(), BorderLayout.NORTH);
+        } else {
+            add(buildReaderForm(), BorderLayout.NORTH);
         }
 
         Widgets.Card card = new Widgets.Card(new BorderLayout());
@@ -101,6 +103,28 @@ public class BorrowPanel extends JPanel implements MainFrame.Refreshable {
         buttons.add(borrow);
         row.add(labeled(" ", buttons));
         form.add(Widgets.titled("借书办理", "应还日期按读者可借天数自动计算", row), BorderLayout.CENTER);
+        return form;
+    }
+
+    /** 读者端自助借书表单：借阅人固定为当前登录读者，不提供读者输入框。 */
+    private JPanel buildReaderForm() {
+        Widgets.Card form = new Widgets.Card(new BorderLayout());
+        form.setPreferredSize(new Dimension(0, 146));
+
+        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 0));
+        row.setOpaque(false);
+        row.setBorder(new EmptyBorder(8, 16, 0, 16));
+        bookField.setPreferredSize(new Dimension(330, 34));
+        row.add(labeled("图书", bookField));
+
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        buttons.setOpaque(false);
+        Widgets.Btn borrow = new Widgets.Btn("借阅", true, Theme.PRIMARY);
+        borrow.addActionListener(e -> doSelfBorrow());
+        buttons.add(borrow);
+        row.add(labeled(" ", buttons));
+        form.add(Widgets.titled("自助借书", "使用当前登录账号借阅，应还日期按本人可借天数计算", row),
+                BorderLayout.CENTER);
         return form;
     }
 
@@ -165,19 +189,54 @@ public class BorrowPanel extends JPanel implements MainFrame.Refreshable {
         }
     }
 
+    private void doSelfBorrow() {
+        String bookText = bookField.getText().trim();
+        if (bookText.isEmpty()) {
+            frame.status().err("请填写图书 ISBN 或书名");
+            return;
+        }
+        try {
+            Book book = bookService.resolveForLoan(bookText);
+            if (book == null) {
+                frame.status().err("未找到图书：" + bookText);
+                return;
+            }
+            String message = "图书：《" + book.getTitle() + "》\n"
+                    + "借阅人：" + session.displayName() + "\n\n"
+                    + "应还日期按本人可借天数计算，借阅成功后可在“消息中心”查看借阅回执。\n"
+                    + "逾期将按每日 0.2 元计收罚金，单笔最高 20 元。";
+            if (!ConfirmDialog.confirm(frame, "借阅确认", message, "确定借阅")) {
+                return;
+            }
+            BorrowRecord record = borrowService.borrow(session.getUserId(), book.getBookId());
+            frame.status().ok("《" + book.getTitle() + "》借阅成功，应还日期 "
+                    + record.getDueDate().format(FMT));
+            bookField.setText("");
+            refresh();
+            frame.refreshMessageBadge();
+        } catch (BizException e) {
+            frame.status().err(e.getMessage());
+        } catch (DataAccessException e) {
+            frame.status().err("借书失败：" + e.getMessage());
+        }
+    }
+
     private void doReturn(BorrowRecord record) {
         if (record == null || !record.isActive()) {
             frame.status().err("该记录已归还");
             return;
         }
-        String message = "确认归还《" + record.getBookTitle() + "》？";
+        StringBuilder message = new StringBuilder();
+        message.append("图书：《").append(record.getBookTitle()).append("》\n");
+        message.append("应还日期：").append(record.getDueDate().format(FMT)).append("\n");
         if (record.isOverdue()) {
-            message += "\n已逾期 " + record.overdueDays() + " 天，应缴罚金 "
-                    + record.calcFine().toPlainString() + " 元。";
+            message.append("已逾期 ").append(record.overdueDays()).append(" 天，应缴罚金 ")
+                    .append(record.calcFine().toPlainString()).append(" 元。\n");
+        } else {
+            message.append("当前按期归还，不会产生罚金。\n");
         }
-        int r = JOptionPane.showConfirmDialog(frame, message, "归还确认",
-                JOptionPane.OK_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE);
-        if (r != JOptionPane.OK_OPTION) {
+        message.append("归还后图书库存将由系统自动恢复。");
+        if (!ConfirmDialog.confirm(frame, "归还确认", message.toString(), "确定归还")) {
             return;
         }
         try {
@@ -186,6 +245,7 @@ public class BorrowPanel extends JPanel implements MainFrame.Refreshable {
                     ? "归还成功，收取罚金 " + fine.toPlainString() + " 元"
                     : "归还成功，未产生罚金");
             refresh();
+            frame.refreshMessageBadge();
         } catch (BizException e) {
             frame.status().err(e.getMessage());
         }
@@ -199,15 +259,25 @@ public class BorrowPanel extends JPanel implements MainFrame.Refreshable {
             frame.status().err("该记录已归还，无需续借");
             return;
         }
-        int r = JOptionPane.showConfirmDialog(frame,
-                "确认续借《" + record.getBookTitle() + "》？应还日期将顺延 15 天。",
-                "续借确认", JOptionPane.OK_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE);
-        if (r != JOptionPane.OK_OPTION) {
+        if (record.isOverdue()) {
+            frame.status().err("已逾期，不能续借，请先归还");
+            return;
+        }
+        if (record.getRenewCount() >= 1) {
+            frame.status().err("每册只能续借一次");
+            return;
+        }
+        LocalDate newDue = record.getDueDate().plusDays(15);
+        String message = "图书：《" + record.getBookTitle() + "》\n"
+                + "当前应还日期：" + record.getDueDate().format(FMT) + "\n"
+                + "续借后应还日期：" + newDue.format(FMT) + "\n\n"
+                + "每册只能续借一次。";
+        if (!ConfirmDialog.confirm(frame, "续借确认", message, "确定续借")) {
             return;
         }
         try {
-            LocalDate newDue = borrowService.renew(record.getRecordId());
-            frame.status().ok("续借成功，新的应还日期 " + newDue.format(FMT));
+            LocalDate renewed = borrowService.renew(record.getRecordId());
+            frame.status().ok("续借成功，新的应还日期 " + renewed.format(FMT));
             refresh();
         } catch (BizException e) {
             frame.status().err(e.getMessage());

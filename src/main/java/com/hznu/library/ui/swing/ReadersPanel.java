@@ -136,10 +136,11 @@ public class ReadersPanel extends JPanel implements MainFrame.Refreshable {
             return;
         }
         boolean enable = !user.isEnabled();
-        int r = JOptionPane.showConfirmDialog(frame,
-                (enable ? "确定启用 " : "确定停用 ") + user.displayName() + "？",
-                "确认", JOptionPane.OK_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE);
-        if (r != JOptionPane.OK_OPTION) {
+        String action = enable ? "启用" : "停用";
+        String message = "账号：" + user.displayName() + "\n"
+                + "当前状态：" + (enable ? "停用" : "启用") + "\n\n"
+                + (enable ? "启用后该账号可以重新登录和借阅图书。" : "停用后该账号将无法登录，已有借阅记录会保留。");
+        if (!ConfirmDialog.confirm(frame, action + "确认", message, "确定" + action)) {
             return;
         }
         try {

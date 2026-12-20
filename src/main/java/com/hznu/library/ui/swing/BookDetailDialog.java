@@ -16,19 +16,28 @@ public final class BookDetailDialog extends JDialog {
     private final JTextPane text = new JTextPane();
 
     static void open(MainFrame frame, int id, Runnable edit) {
+        open(frame, id, edit, null);
+    }
+
+    static void open(MainFrame frame, int id, Runnable edit, Runnable borrow) {
         try {
             Book book = new BookService().findById(id);
             if (book == null) {
                 frame.status().err("这本书已不在馆藏中，请刷新列表");
                 return;
             }
-            new BookDetailDialog(frame, book, edit).setVisible(true);
+            new BookDetailDialog(frame, book, edit, borrow).setVisible(true);
         } catch (DataAccessException ex) {
             frame.status().err("读取图书详情失败");
         }
     }
 
+    /** 兼容只读详情和开发期截图工具 */
     public BookDetailDialog(Frame owner, Book b, Runnable edit) {
+        this(owner, b, edit, null);
+    }
+
+    public BookDetailDialog(Frame owner, Book b, Runnable edit, Runnable borrow) {
         super(owner, "图书详情", true);
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);
         JPanel root = new JPanel(new BorderLayout(24, 16));
@@ -77,12 +86,21 @@ public final class BookDetailDialog extends JDialog {
         root.add(pane, BorderLayout.CENTER);
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         actions.setOpaque(false);
+        boolean canBorrow = borrow != null && b.isAvailable();
+        if (canBorrow) {
+            Widgets.Btn borrowButton = new Widgets.Btn("借阅此书", true, Theme.PRIMARY);
+            borrowButton.addActionListener(e -> {
+                dispose();
+                borrow.run();
+            });
+            actions.add(borrowButton);
+        }
         if (edit != null) {
             Widgets.Btn button = new Widgets.Btn("编辑图书", false, null);
             button.addActionListener(e -> { dispose(); edit.run(); });
             actions.add(button);
         }
-        Widgets.Btn close = new Widgets.Btn("关闭", true, Theme.PRIMARY);
+        Widgets.Btn close = new Widgets.Btn("关闭", !canBorrow, canBorrow ? null : Theme.PRIMARY);
         close.addActionListener(e -> dispose());
         actions.add(close);
         root.add(actions, BorderLayout.SOUTH);
