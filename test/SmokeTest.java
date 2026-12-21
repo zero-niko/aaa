@@ -124,10 +124,10 @@ public class SmokeTest {
 
         System.out.println("=== 6. 还书与罚金 ===");
         int beforeReturn = bookService.findById(javaBook.getBookId()).getAvailableCount();
-        BigDecimal fine = borrowService.returnBook(rec.getRecordId());
+        BigDecimal fine = borrowService.returnBook(rec.getRecordId(), readerId);
         check("还书后库存 +1", bookService.findById(javaBook.getBookId()).getAvailableCount() == beforeReturn + 1);
         check("按期归还罚金为 0", fine.compareTo(BigDecimal.ZERO) == 0);
-        expectFail("重复还书被拒绝", () -> borrowService.returnBook(rec.getRecordId()));
+        expectFail("重复还书被拒绝", () -> borrowService.returnBook(rec.getRecordId(), readerId));
 
         System.out.println("=== 7. 逾期与罚金 ===");
         BorrowRecord overdue = borrowService.borrow(readerId, javaBook.getBookId());
@@ -140,8 +140,16 @@ public class SmokeTest {
         check("逾期扫描更新了记录", borrowService.markOverdue() >= 1);
         check("状态已置为逾期",
                 recordDao.findByRecordId(overdue.getRecordId()).getBorrowStatus() == BorrowStatus.OVERDUE);
-        BigDecimal overdueFine = borrowService.returnBook(overdue.getRecordId());
+        BorrowRecord scanned = recordDao.findByRecordId(overdue.getRecordId());
+        scanned.setFine(new BigDecimal("0.20"));
+        recordDao.update(scanned);
+        BigDecimal preview = recordDao.findByRecordId(scanned.getRecordId()).displayFine();
+        check("跨日预览实时计费，忽略旧罚金", preview.compareTo(new BigDecimal("2.00")) == 0);
+        BigDecimal overdueFine = borrowService.returnBook(overdue.getRecordId(), readerId);
         check("逾期归还罚金 2.00", overdueFine.compareTo(new BigDecimal("2.00")) == 0);
+
+        check("预览、结算与历史记录金额相同", preview.compareTo(overdueFine) == 0
+                && recordDao.findByRecordId(overdue.getRecordId()).displayFine().compareTo(preview) == 0);
 
         Book another = firstBorrowable(readerId);
         BorrowRecord longOverdue = borrowService.borrow(readerId, another.getBookId());
@@ -150,7 +158,8 @@ public class SmokeTest {
         recordDao.update(longOverdue);
         check("罚金封顶 20.00", recordDao.findByRecordId(longOverdue.getRecordId())
                 .calcFine().compareTo(new BigDecimal("20.00")) == 0);
-        borrowService.returnBook(longOverdue.getRecordId());
+        check("管理员可代读者归还", borrowService.returnBook(longOverdue.getRecordId(), admin.getUserId())
+                .compareTo(new BigDecimal("20.00")) == 0);
 
         System.out.println("=== 8. 图书增删改 ===");
         Book newBook = new Book("9780000000001", "测试图书", "测试作者", "测试出版社", 1,
@@ -277,7 +286,11 @@ public class SmokeTest {
         check("只看未读筛选有效",
                 messageService.listByUser(freshId, true).size() == messageService.countUnread(freshId));
 
-        BigDecimal selfFine = borrowService.returnBook(selfRec.getRecordId());
+        expectFail("拒绝其他读者代还", () -> borrowService.returnBook(selfRec.getRecordId(), readerId));
+        check("拒绝代还后记录、库存和回执不变", recordDao.findByRecordId(selfRec.getRecordId()).isActive()
+                && bookService.findById(selfBook.getBookId()).getAvailableCount() == selfStockBefore - 1
+                && messageService.countUnread(freshId) == unread0 + 1);
+        BigDecimal selfFine = borrowService.returnBook(selfRec.getRecordId(), freshId);
         check("自助归还按期无罚金", selfFine.compareTo(BigDecimal.ZERO) == 0);
         check("归还后生成归还消息", messageService.countUnread(freshId) == unread0 + 2);
         check("最新消息为归还成功",

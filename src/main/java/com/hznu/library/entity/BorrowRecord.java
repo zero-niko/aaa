@@ -72,6 +72,11 @@ public class BorrowRecord {
         return fine.compareTo(FINE_CAP) > 0 ? FINE_CAP : fine;
     }
 
+    /** 在借时展示截至今天的金额，归还后展示结算时保存的金额。 */
+    public BigDecimal displayFine() {
+        return isActive() ? calcFine() : getFine();
+    }
+
     public long getRecordId() {
         return recordId;
     }

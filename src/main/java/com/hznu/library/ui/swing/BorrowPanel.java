@@ -231,7 +231,7 @@ public class BorrowPanel extends JPanel implements MainFrame.Refreshable {
         message.append("应还日期：").append(record.getDueDate().format(FMT)).append("\n");
         if (record.isOverdue()) {
             message.append("已逾期 ").append(record.overdueDays()).append(" 天，应缴罚金 ")
-                    .append(record.calcFine().toPlainString()).append(" 元。\n");
+                    .append(record.displayFine().toPlainString()).append(" 元。\n");
         } else {
             message.append("当前按期归还，不会产生罚金。\n");
         }
@@ -240,7 +240,7 @@ public class BorrowPanel extends JPanel implements MainFrame.Refreshable {
             return;
         }
         try {
-            BigDecimal fine = borrowService.returnBook(record.getRecordId());
+            BigDecimal fine = borrowService.returnBook(record.getRecordId(), session.getUserId());
             frame.status().ok(fine.compareTo(BigDecimal.ZERO) > 0
                     ? "归还成功，收取罚金 " + fine.toPlainString() + " 元"
                     : "归还成功，未产生罚金");
@@ -311,7 +311,7 @@ public class BorrowPanel extends JPanel implements MainFrame.Refreshable {
                     case 3 -> r.getBorrowDate() == null ? "" : r.getBorrowDate().format(FMT);
                     case 4 -> r.getDueDate() == null ? "" : r.getDueDate().format(FMT);
                     case 5 -> r.overdueDays() > 0 ? r.overdueDays() + " 天" : "0 天";
-                    case 6 -> r.calcFine().toPlainString();
+                    case 6 -> r.displayFine().toPlainString();
                     case 7 -> r.isActive() ? "归还" : "已结束";
                     default -> "";
                 };
@@ -322,7 +322,7 @@ public class BorrowPanel extends JPanel implements MainFrame.Refreshable {
                 case 2 -> r.getBorrowDate() == null ? "" : r.getBorrowDate().format(FMT);
                 case 3 -> r.getDueDate() == null ? "" : r.getDueDate().format(FMT);
                 case 4 -> r.overdueDays() > 0 ? r.overdueDays() + " 天" : "0 天";
-                case 5 -> r.calcFine().toPlainString();
+                case 5 -> r.displayFine().toPlainString();
                 case 6 -> r.getBorrowStatus().getLabel();
                 case 7 -> r.isActive() ? "归还" : "已结束";
                 default -> "";

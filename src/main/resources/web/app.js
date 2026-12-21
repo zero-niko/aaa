@@ -162,7 +162,9 @@ async function syncChanges() {
   if (!state.user || document.hidden || syncing || editing()) return;
   syncing = true;
   try {
-    const {revision} = await api('/api/revision');
+    // 即使没有数据库写入，跨日后也要更新逾期天数和罚金。
+    const {revision: version, today} = await api('/api/revision');
+    const revision = today + '/' + version;
     if (revision === seenRevision || !state.user || editing()) return;
     await refreshUnread();
     const refresh = {dashboard:loadDashboard, books:loadBooks, borrow:loadBorrow,
@@ -584,31 +586,38 @@ async function loadBorrow() {
     };
   }
   $$('[data-ret]').forEach(b => b.onclick = async () => {
-      const overdue = Number(b.dataset.retOverdue) || 0;
-      const fine = Number(b.dataset.retFine) || 0;
-      const lines = [
-        `图书：《${b.dataset.retTitle || ''}》`,
-        `应还日期：${b.dataset.retDue || ''}`,
-        overdue > 0
-          ? `已逾期 ${overdue} 天，应缴罚金 ${fine.toFixed(2)} 元。`
-          : '当前按期归还，不会产生罚金。',
-        '归还后图书库存将由系统自动恢复。',
-      ];
-      if (!(await confirmDialog('归还确认', lines, '确定归还'))) return;
-      try {
-        const r = await post('/api/borrows/return', { recordId: Number(b.dataset.ret) });
-        toast(Number(r.fine) > 0 ? `已归还，罚金 ${r.fine} 元` : '已归还', 'ok');
-        await refreshUnread();
-        loadBorrow();
-      } catch (e) { toast(e.message, 'error'); }
-    });
-    $$('[data-renew]').forEach(b => b.onclick = async () => {
-      try {
-        const r = await post('/api/borrows/renew', { recordId: Number(b.dataset.renew) });
-        toast(`续借成功，应还日期 ${r.dueDate}`, 'ok');
-        loadBorrow();
-      } catch (e) { toast(e.message, 'error'); }
-    });
+    const overdue = Number(b.dataset.retOverdue) || 0;
+    const fine = Number(b.dataset.retFine) || 0;
+    const lines = [
+      `图书：《${b.dataset.retTitle || ''}》`,
+      `应还日期：${b.dataset.retDue || ''}`,
+      overdue > 0
+        ? `已逾期 ${overdue} 天，应缴罚金 ${fine.toFixed(2)} 元。`
+        : '当前按期归还，不会产生罚金。',
+      '归还后图书库存将由系统自动恢复。',
+    ];
+    if (!(await confirmDialog('归还确认', lines, '确定归还'))) return;
+    try {
+      const r = await post('/api/borrows/return', { recordId: Number(b.dataset.ret) });
+      toast(Number(r.fine) > 0 ? `已归还，罚金 ${r.fine} 元` : '已归还', 'ok');
+      await refreshUnread();
+      loadBorrow();
+    } catch (e) { toast(e.message, 'error'); }
+  });
+  $$('[data-renew]').forEach(b => b.onclick = async () => {
+    const recordId = Number(b.dataset.renew);
+    const loan = items.find(item => item.recordId === recordId);
+    if (!loan || !(await confirmDialog('续借确认', [
+      `图书：《${loan.bookTitle}》`,
+      `当前应还日期：${loan.dueDate}`,
+      '续借后应还日期顺延 15 天，每册只能续借一次。',
+    ], '确定续借'))) return;
+    try {
+      const r = await post('/api/borrows/renew', { recordId });
+      toast(`续借成功，应还日期 ${r.dueDate}`, 'ok');
+      loadBorrow();
+    } catch (e) { toast(e.message, 'error'); }
+  });
 }
 
 /* ------------------------------ 消息 ------------------------------ */
@@ -753,10 +762,16 @@ async function loadReaders() {
     readerModal(state.readerRows.find(x => x.userId === Number(b.dataset.edit)));
   });
   $$('[data-toggle]').forEach(b => b.onclick = async () => {
+    const userId = Number(b.dataset.toggle);
+    const user = state.readerRows.find(item => item.userId === userId);
+    const enabled = b.dataset.on === '1';
+    const action = enabled ? '启用' : '停用';
+    if (!user || !(await confirmDialog(action + '账号确认', [
+      `账号：${user.name}（${user.username}）`,
+      enabled ? '启用后，该账号可重新登录。' : '停用后，该账号将无法登录。',
+    ], '确定' + action))) return;
     try {
-      await post('/api/readers/toggle', {
-        userId: Number(b.dataset.toggle), enabled: b.dataset.on === '1',
-      });
+      await post('/api/readers/toggle', { userId, enabled });
       toast('状态已更新', 'ok');
       loadReaders();
     } catch (e) { toast(e.message, 'error'); }

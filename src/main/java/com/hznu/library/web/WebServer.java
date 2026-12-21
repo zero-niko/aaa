@@ -134,7 +134,8 @@ public final class WebServer {
                 case "/api/me" -> me(ex);
                 case "/api/revision" -> {
                     if (requireLogin(ex) != null) {
-                        send(ex, 200, Json.obj("ok", true, "revision", DBUtil.revision()));
+                        send(ex, 200, Json.obj("ok", true, "revision", DBUtil.revision(),
+                                "today", Json.date(LocalDate.now())));
                     }
                 }
                 case "/api/dashboard" -> dashboard(ex);
@@ -538,7 +539,7 @@ public final class WebServer {
     private void doReturn(HttpExchange ex) throws IOException {
         Session current = requireLogin(ex);
         if (current == null) return;
-        BigDecimal fine = borrowService.returnBook(permittedLoan(ex, current));
+        BigDecimal fine = borrowService.returnBook(permittedLoan(ex, current), current.userId());
         send(ex, 200, Json.obj("ok", true, "fine", Json.num(fine)));
     }
 
@@ -746,7 +747,7 @@ public final class WebServer {
                 "status", r.getStatus(),
                 "statusLabel", Json.str(r.getBorrowStatus() == null ? "" : r.getBorrowStatus().getLabel()),
                 "overdueDays", r.isOverdue() ? r.overdueDays() : 0,
-                "fine", Json.num(r.getFine()));
+                "fine", Json.num(r.displayFine()));
     }
 
     private static String messageJson(Message m) {

@@ -89,7 +89,7 @@ public class ConsoleApp {
             switch (choice) {
                 case 1 -> searchBooks();
                 case 2 -> borrow();
-                case 3 -> returnBook();
+                case 3 -> doReturn(InputUtil.readLong("输入借阅记录号："), user);
                 case 4 -> printRecords(borrowService.listActive(), true);
                 case 5 -> printRecords(borrowService.listOverdue(), true);
                 case 6 -> printRank();
@@ -127,7 +127,7 @@ public class ConsoleApp {
                     printRecords(mine, false);
                     long id = InputUtil.readLong("输入要归还的记录号（0 取消）：");
                     if (id > 0) {
-                        doReturn(id);
+                        doReturn(id, user);
                     }
                 }
                 case 5 -> showMessages(user);
@@ -203,7 +203,7 @@ public class ConsoleApp {
                 System.out.println("  ✗ 未找到图书");
                 return;
             }
-            String confirm = InputUtil.readLine("确认借阅《" + cut(book.getTitle(), 26) + "》？输入 y 确认：", "y");
+            String confirm = InputUtil.readLine("确认借阅《" + cut(book.getTitle(), 26) + "》？输入 y 确认，回车取消：");
             if (!"y".equalsIgnoreCase(confirm)) {
                 return;
             }
@@ -241,14 +241,9 @@ public class ConsoleApp {
         }
     }
 
-    private void returnBook() {
-        long id = InputUtil.readLong("输入借阅记录号：");
-        doReturn(id);
-    }
-
-    private void doReturn(long recordId) {
+    private void doReturn(long recordId, User user) {
         try {
-            BigDecimal fine = borrowService.returnBook(recordId);
+            BigDecimal fine = borrowService.returnBook(recordId, user.getUserId());
             System.out.println("  ✓ 归还成功" + (fine.compareTo(BigDecimal.ZERO) > 0
                     ? "，收取罚金 " + fine.toPlainString() + " 元" : "，未产生罚金"));
         } catch (BizException e) {

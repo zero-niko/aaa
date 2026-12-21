@@ -80,12 +80,16 @@ public class BorrowService {
     }
 
     /** 还书：置归还、算罚金、回加库存，同一事务内完成 */
-    public BigDecimal returnBook(long recordId) {
+    public BigDecimal returnBook(long recordId, int operatorId) {
         DBUtil.begin();
         try {
+            User operator = userDao.findById(operatorId);
+            if (operator == null || !operator.isEnabled()) {
+                throw new BizException("操作账号不存在或已停用");
+            }
             BorrowRecord record = recordDao.lockForReturn(recordId);
-            if (record == null) {
-                throw new BizException("借阅记录不存在");
+            if (record == null || (!"ADMIN".equals(operator.getRole()) && record.getUserId() != operatorId)) {
+                throw new BizException("借阅记录不存在或无权归还");
             }
             if (!record.isActive()) {
                 throw new BizException("该记录已归还，无需重复操作");
